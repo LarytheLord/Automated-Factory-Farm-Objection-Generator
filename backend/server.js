@@ -3,6 +3,7 @@ require('dotenv').config({ path: path.join(__dirname, '.env') });
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
+const http = require('http');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const { readArrayFile, writeArrayFile, readJsonFile, writeJsonFile, nextId } = require('./dataStore');
@@ -3216,7 +3217,9 @@ app.use((err, req, res, next) => {
 });
 
 // Final error handler: always JSON, never a stack trace or HTML page.
-app.use((err, req, res, next) => {
+// Honours the status carried by http-errors (body-parser sets err.status, e.g.
+// 415 for an unsupported charset or encoding, 400 for an aborted request).
+function jsonErrorHandler(err, req, res, next) {
     if (res.headersSent) return next(err);
     if (err && err.type === 'entity.parse.failed') {
         return res.status(400).json({ error: 'Invalid JSON body' });
@@ -3224,12 +3227,18 @@ app.use((err, req, res, next) => {
     if (err && err.type === 'entity.too.large') {
         return res.status(413).json({ error: 'Request body too large' });
     }
+    const status = Number(err && (err.status ?? err.statusCode));
+    if (Number.isInteger(status) && status >= 400 && status < 500) {
+        console.warn('Rejected request:', req.method, req.path, status, err.type || err.message);
+        return res.status(status).json({ error: http.STATUS_CODES[status] || 'Bad request' });
+    }
     console.error('Unhandled request error:', req.method, req.path, err);
     return res.status(500).json({ error: 'Internal server error' });
-});
+}
+app.use(jsonErrorHandler);
 
 // Export the app for use in root server
-module.exports = { app };
+module.exports = { app, jsonErrorHandler };
 
 // Start listening when run directly (standalone deploy / DigitalOcean)
 if (require.main === module) {
