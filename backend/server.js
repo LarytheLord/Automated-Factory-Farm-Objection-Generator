@@ -141,6 +141,13 @@ app.use((req, res, next) => {
     return cors(corsOptions)(req, res, next);
 });
 app.use(express.json({ limit: '1mb' }));
+// Express 5 leaves req.body undefined when no parser matched (no body, or a
+// content type other than JSON). Default it once so handlers that destructure
+// req.body reach their own validation and return 400 instead of throwing.
+app.use((req, res, next) => {
+    if (req.body === undefined || req.body === null) req.body = {};
+    next();
+});
 
 if (strictSecurityHeaders) {
     app.use((req, res, next) => {
@@ -3206,6 +3213,19 @@ app.use((err, req, res, next) => {
         return res.status(403).json({ error: 'Request origin is not allowed' });
     }
     return next(err);
+});
+
+// Final error handler: always JSON, never a stack trace or HTML page.
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err && err.type === 'entity.parse.failed') {
+        return res.status(400).json({ error: 'Invalid JSON body' });
+    }
+    if (err && err.type === 'entity.too.large') {
+        return res.status(413).json({ error: 'Request body too large' });
+    }
+    console.error('Unhandled request error:', req.method, req.path, err);
+    return res.status(500).json({ error: 'Internal server error' });
 });
 
 // Export the app for use in root server
