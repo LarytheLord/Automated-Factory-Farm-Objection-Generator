@@ -5,7 +5,7 @@ const {
   transformIdAmdalnetAnnouncement,
   sanitizeAmdalnetAnnouncement,
   isAmdalnetLivestockAnnouncement,
-  amdalnetDatePart,
+  amdalnetStartDate,
   jakartaDateString,
 } = require('./permitSourceTransforms');
 
@@ -446,35 +446,64 @@ async function readAmdalnetPermits(source, fetchImpl, options = {}) {
   const baseUrl = normalizeText(source.url, AMDALNET_DEFAULT_URL).replace(/\?.*$/, '');
   const origin = new URL(baseUrl).origin;
   const now = options.now instanceof Date ? options.now : new Date();
+  const clock = typeof options.clock === 'function' ? options.clock : () => Date.now();
   const positive = (value, fallback) => (Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback);
   const maxPages = positive(source.max_pages, 40);
   const maxAgeDays = positive(source.max_age_days, 35);
+  const maxRuntimeMs = positive(source.max_runtime_ms, 360000);
   const delayMs = Number.isFinite(source.request_delay_ms) && source.request_delay_ms >= 0 ? source.request_delay_ms : 1000;
   const retries = Number.isFinite(source.retries) && source.retries >= 0 ? Math.floor(source.retries) : 2;
   const getJson = createAmdalnetClient({ fetchImpl, timeoutMs: source.timeout_ms || 60000, delayMs, retries });
+  const deadline = clock() + maxRuntimeMs;
 
   const cutoff = new Date(`${jakartaDateString(now)}T00:00:00Z`);
   cutoff.setUTCDate(cutoff.getUTCDate() - maxAgeDays);
   const cutoffDate = cutoff.toISOString().slice(0, 10);
 
   const farms = [];
+  let finished = false;
   for (let page = 1; page <= maxPages; page += 1) {
-    const payload = await getJson(`${baseUrl}?page=${page}`);
-    const items = Array.isArray(payload?.data) ? payload.data.map(sanitizeAmdalnetAnnouncement) : [];
-    if (items.length === 0) break;
+    if (clock() >= deadline) {
+      console.warn(`[${source.key}] stopped before page ${page}: max_runtime_ms ${maxRuntimeMs} reached; keeping ${farms.length} item(s) from earlier pages`);
+      finished = true;
+      break;
+    }
+    let payload;
+    let items;
+    try {
+      payload = await getJson(`${baseUrl}?page=${page}`);
+      if (!Array.isArray(payload?.data)) {
+        throw new Error(`Amdalnet page ${page} has no data array`);
+      }
+      items = payload.data.map(sanitizeAmdalnetAnnouncement);
+    } catch (error) {
+      if (page === 1) throw error;
+      console.warn(`[${source.key}] page ${page} failed (${error.message}); keeping ${farms.length} item(s) from pages 1-${page - 1}`);
+      finished = true;
+      break;
+    }
+    if (items.length === 0) {
+      finished = true;
+      break;
+    }
 
     // Newest first: once the newest item on a page is too old, everything after it is too.
-    const newest = items
-      .map((item) => amdalnetDatePart(item.start_date) || amdalnetDatePart(item.created_at))
-      .filter(Boolean)
-      .sort()
-      .pop();
-    if (newest && newest < cutoffDate) break;
+    const newest = items.map(amdalnetStartDate).filter(Boolean).sort().pop();
+    if (newest && newest < cutoffDate) {
+      finished = true;
+      break;
+    }
 
     farms.push(...items.filter(isAmdalnetLivestockAnnouncement));
 
     const lastPage = Number(payload?.last_page);
-    if (Number.isFinite(lastPage) && page >= lastPage) break;
+    if (Number.isFinite(lastPage) && page >= lastPage) {
+      finished = true;
+      break;
+    }
+  }
+  if (!finished) {
+    console.warn(`[${source.key}] max_pages ${maxPages} reached before the ${maxAgeDays} day age cutoff; older announcements were not read`);
   }
 
   // Resolve names once per run. A failed lookup leaves the id in the location text.
@@ -666,10 +695,19 @@ async function syncPermitSources({
   now = new Date(),
   baseDir = __dirname,
   fetchImpl,
+  skipBackgroundOnly = false,
 }) {
+  // Sources marked background_only take minutes to read. Request handlers pass
+  // skipBackgroundOnly so they only run such a source when it is asked for by key.
+  const skippedBackgroundOnly = [];
   const selected = (Array.isArray(sources) ? sources : []).filter((source) => {
     if (sourceKey) return source.key === sourceKey;
-    return source.enabled !== false;
+    if (source.enabled === false) return false;
+    if (skipBackgroundOnly && source.background_only === true) {
+      skippedBackgroundOnly.push(source.key);
+      return false;
+    }
+    return true;
   });
 
   if (selected.length === 0) {
@@ -682,6 +720,7 @@ async function syncPermitSources({
     started_at: now.toISOString(),
     completed_at: null,
     source_keys: selected.map((source) => source.key),
+    skipped_background_only: skippedBackgroundOnly,
     inserted: 0,
     updated: 0,
     status_changed: 0,

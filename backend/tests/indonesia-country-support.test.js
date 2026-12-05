@@ -101,6 +101,8 @@ test('permit-sources.json has the Amdalnet entry, enabled, official, with a publ
   assert.ok(src.request_delay_ms >= 1000);
   assert.ok(src.timeout_ms >= 60000);
   assert.ok(new URL(src.url).hostname === 'amdalnet.kemenlh.go.id');
+  assert.equal(src.max_runtime_ms, 360000);
+  assert.equal(src.background_only, true);
 });
 
 test('an Indonesian permit is trusted even if the source set is empty, and via the host', () => {
@@ -133,4 +135,10 @@ test('recipient fallbacks for Indonesia: DLH and ministry, no invented emails', 
   }
   const dlh = out.find((s) => s.id === 'indonesia-dlh');
   assert.match(dlh.label, /Dinas Lingkungan Hidup/);
+});
+
+test('Closed is not a pending status for the public preview', () => {
+  const res = runInServer(`return { closed: s.isPendingPermitStatus('Closed'), pending: s.isPendingPermitStatus('Pending') };`);
+  assert.equal(res.closed, false);
+  assert.equal(res.pending, true);
 });

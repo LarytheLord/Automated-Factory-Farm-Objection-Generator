@@ -2884,6 +2884,9 @@ app.post('/api/admin/permit-sources/validate', authenticateToken, requireAdmin, 
             preview,
             dryRun: run,
             report,
+            ...(source.background_only === true && {
+                warning: 'This source is background_only: validation read it twice inline (preview and dry run) and can take minutes.',
+            }),
         });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to validate source' });
@@ -2957,6 +2960,8 @@ app.post('/api/admin/permit-sources/sync', authenticateToken, requireAdmin, asyn
             statusHistory: permitStatusHistoryData,
             ingestionRuns: ingestionRunsData,
             baseDir: __dirname,
+            // background_only sources (minutes per read) run here only when asked for by sourceKey
+            skipBackgroundOnly: true,
         });
 
         if (ingestionRunsData.length > 1000) {
@@ -3231,6 +3236,7 @@ module.exports = {
     generateTemplatedLetter,
     buildTrustedSourceSet,
     isTrustedPermitRecord,
+    isPendingPermitStatus,
 };
 
 // Start listening when run directly (standalone deploy / DigitalOcean)

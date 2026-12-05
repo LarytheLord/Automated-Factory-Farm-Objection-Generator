@@ -349,6 +349,15 @@ function jakartaDateString(now = new Date()) {
   return new Date(now.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+// start_date is a plain Jakarta calendar date ('YYYY-MM-DD 00:00:00'). created_at is a UTC
+// timestamp ('...T20:00:00.000000Z'), so it is converted to Jakarta before taking the date.
+function amdalnetStartDate(item) {
+  const start = amdalnetDatePart(item?.start_date);
+  if (start) return start;
+  const created = new Date(normalizeText(item?.created_at, ''));
+  return Number.isNaN(created.getTime()) ? '' : jakartaDateString(created);
+}
+
 function titleCaseWords(value) {
   return normalizeText(value, '')
     .toLowerCase()
@@ -394,8 +403,24 @@ function formatAmdalnetScale(scale, unit) {
 
 // context (all optional): { now: Date, provinces: Map<id, name>, districts: Map<id, name> }
 function transformIdAmdalnetAnnouncement(record, source, context = {}) {
-  // The scheduler maps already mapped records a second time: pass them through.
-  if (record && record.country === 'Indonesia' && record.external_id && !record.project) return record;
+  // The scheduler maps already mapped records a second time. Rebuild the permit from the
+  // mapped keys only, so nothing else on the object can ride through.
+  if (record && record.country === 'Indonesia' && record.external_id && !record.project) {
+    return {
+      external_id: record.external_id,
+      project_title: record.project_title,
+      location: record.location,
+      country: 'Indonesia',
+      activity: record.activity,
+      status: record.status,
+      category: record.category,
+      notes: record.notes,
+      capacity: record.capacity ?? null,
+      source_url: record.source_url,
+      published_at: record.published_at ?? null,
+      consultation_deadline: record.consultation_deadline ?? null,
+    };
+  }
 
   const item = sanitizeAmdalnetAnnouncement(record);
   const project = item.project;
@@ -414,11 +439,14 @@ function transformIdAmdalnetAnnouncement(record, source, context = {}) {
   ].filter(Boolean);
   const location = locationParts.join(', ') || 'Indonesia';
 
-  const start = amdalnetDatePart(item.start_date) || amdalnetDatePart(item.created_at);
+  const start = amdalnetStartDate(item);
   const end = amdalnetDatePart(item.end_date);
   const today = jakartaDateString(context.now instanceof Date ? context.now : new Date());
-  // The window runs from start_date to end_date under PP 22/2021 public participation rules.
-  const status = !end || end >= today ? 'Pending' : 'Under Review';
+  // start_date to end_date is the period Amdalnet shows the announcement (14 days in the data seen).
+  // It is not asserted here to be a statutory comment period: PP 22/2021 gives 10 working days for
+  // AMDAL, and the UKL-UPL rule was not verified. After end_date the status is 'Closed', a value
+  // normalizeStatus passes through and isPendingPermitStatus does not treat as pending.
+  const status = !end || end >= today ? 'Pending' : 'Closed';
 
   const capacity = formatAmdalnetScale(project.scale, project.scale_unit);
   const sourceUrl = `${AMDALNET_BASE_URL}/api/announcements/${id}`;
@@ -433,7 +461,7 @@ function transformIdAmdalnetAnnouncement(record, source, context = {}) {
     normalizeText(project.registration_no, '') && `Registration no: ${normalizeText(project.registration_no, '')}`,
     normalizeText(project.authority, '') && `Approval authority level: ${normalizeText(project.authority, '')}`,
     riskLevel && riskLevel !== '-' && `Risk level: ${riskLevel}`,
-    start && end && `Comment window: ${start} to ${end}`,
+    start && end && `Amdalnet announcement window: ${start} to ${end}`,
     protectedArea && `Protected area (kawasan lindung): ${protectedArea}`,
     // Labelled metadata last: the frontend note parser reads these labels to the end of the text.
     'Source Key: id_amdalnet_announcements',
@@ -487,5 +515,6 @@ module.exports = {
   sanitizeAmdalnetAnnouncement,
   isAmdalnetLivestockAnnouncement,
   amdalnetDatePart,
+  amdalnetStartDate,
   jakartaDateString,
 };

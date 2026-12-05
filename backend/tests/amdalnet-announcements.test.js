@@ -7,6 +7,9 @@ const {
   readSourcePermits,
   shouldIncludePermit,
   syncPermitSource,
+  syncPermitSources,
+  normalizePermit,
+  normalizeStatus,
 } = require('../permitIngestion');
 const {
   getSourceTransformer,
@@ -96,7 +99,7 @@ function fixtureItems() {
 }
 
 // A fake fetch that records every call. pages: array of arrays of items.
-function makeFetch({ pages, failFirst = 0, districts, provinces } = {}) {
+function makeFetch({ pages, failFirst = 0, districts, provinces, failPages = [], rawPages = {} } = {}) {
   const calls = [];
   let failures = 0;
   const districtTable = districts || {
@@ -122,6 +125,8 @@ function makeFetch({ pages, failFirst = 0, districts, provinces } = {}) {
         return respond({}, 500);
       }
       const page = Number(u.searchParams.get('page') || '1');
+      if (failPages.includes(page)) return respond({}, 500);
+      if (rawPages[page] !== undefined) return respond(rawPages[page]);
       const data = pages[page - 1] || [];
       return respond({ current_page: page, last_page: pages.length, total: pages.length * 10, data });
     }
@@ -171,7 +176,8 @@ test('only the livestock farm survives and fields are mapped', async () => {
   assert.match(p.notes, /Document type: UKL-UPL/);
   assert.match(p.notes, /KBLI: 01468/);
   assert.match(p.notes, /Registration no: reg-14661/);
-  assert.match(p.notes, /Comment window: 2026-11-26 to 2026-12-10/);
+  assert.match(p.notes, /Amdalnet announcement window: 2026-11-26 to 2026-12-10/);
+  assert.doesNotMatch(p.notes, /Comment window/);
   assert.match(p.notes, /Protected area \(kawasan lindung\): N/);
   assert.match(p.notes, /200000(\.00)? \(PS\)/);
 });
@@ -210,15 +216,66 @@ test('no personal data after a full sync into the permit store', async () => {
   assert.ok(!/PII_|zxq/i.test(JSON.stringify(ingested)));
 });
 
-test('status is Pending while the window is open and Under Review after it closes (Asia/Jakarta date)', () => {
+test('status is Pending while the window is open and Closed after it ends (Asia/Jakarta date)', () => {
   const record = fixtureItems()[0];
   const open = transformIdAmdalnetAnnouncement(record, source, { now: new Date('2026-12-10T10:00:00Z') });
   assert.equal(open.status, 'Pending'); // 17:00 on 10 Dec in Jakarta, window still open
   // 2026-12-10T18:00Z is already 11 Dec 01:00 in Jakarta: closed.
   const closed = transformIdAmdalnetAnnouncement(record, source, { now: new Date('2026-12-10T18:00:00Z') });
-  assert.equal(closed.status, 'Under Review');
+  assert.equal(closed.status, 'Closed');
   const later = transformIdAmdalnetAnnouncement(record, source, { now: new Date('2026-12-20T00:00:00Z') });
-  assert.equal(later.status, 'Under Review');
+  assert.equal(later.status, 'Closed');
+});
+
+test('a closed window is stored as Closed, not remapped to Pending, through normalizePermit', () => {
+  assert.equal(normalizeStatus('Closed'), 'Closed');
+  assert.equal(normalizeStatus('Under Review'), 'Pending'); // why the transformer must not emit it
+  const mapped = transformIdAmdalnetAnnouncement(fixtureItems()[0], source, { now: new Date('2026-12-20T00:00:00Z') });
+  assert.equal(normalizePermit(mapped, source, '2026-12-20T00:00:00.000Z').status, 'Closed');
+});
+
+test('a closed announcement synced into the store is Closed, and an open one turns Closed on the next sync', async () => {
+  const { fetchImpl } = makeFetch({ pages: [fixtureItems()] });
+  const ingested = [];
+  const history = [];
+  const run = (now) => syncPermitSource({
+    source: { ...source, enabled: true }, ingestedPermits: ingested, statusHistory: history,
+    now, baseDir: __dirname, runId: 'r', fetchImpl,
+  });
+  await run(new Date('2026-12-05T05:00:00Z'));
+  assert.equal(ingested[0].status, 'Pending');
+  await run(new Date('2026-12-20T05:00:00Z')); // age cutoff is 35 days: still read
+  assert.equal(ingested[0].status, 'Closed');
+  assert.equal(history.length, 1);
+  assert.equal(history[0].previous_status, 'Pending');
+  assert.equal(history[0].new_status, 'Closed');
+
+  const fresh = [];
+  await syncPermitSource({
+    source: { ...source, enabled: true }, ingestedPermits: fresh, statusHistory: [],
+    now: new Date('2026-12-20T05:00:00Z'), baseDir: __dirname, runId: 'r', fetchImpl,
+  });
+  assert.equal(fresh[0].status, 'Closed');
+});
+
+test('the already-mapped passthrough rebuilds a whitelisted object', () => {
+  const once = transformIdAmdalnetAnnouncement(fixtureItems()[0], source, { now: NOW });
+  const dirty = { ...once, pic_name: PII.picName, initiator: { name: PII.initiatorName }, phone: PII.phone, extra: 'x' };
+  const out = transformIdAmdalnetAnnouncement(dirty, source, { now: NOW });
+  assert.deepEqual(out, once);
+  assert.ok(!/PII_|zxq/i.test(JSON.stringify(out)));
+  assert.ok(!('extra' in out));
+});
+
+test('created_at fallback is converted to Asia/Jakarta before taking the date', () => {
+  const record = fixtureItems()[0];
+  delete record.start_date;
+  record.created_at = '2026-12-05T20:00:00.000000Z'; // 03:00 on 6 Dec in Jakarta
+  const out = transformIdAmdalnetAnnouncement(record, source, { now: NOW });
+  assert.equal(out.published_at, '2026-12-06');
+  assert.match(out.notes, /Published at: 2026-12-06/);
+  record.created_at = '2026-12-05T13:09:55.000000Z';
+  assert.equal(transformIdAmdalnetAnnouncement(record, source, { now: NOW }).published_at, '2026-12-05');
 });
 
 test('transformer is registered and works without context (ids as location fallback)', () => {
@@ -352,4 +409,74 @@ test('the transformer alone drops personal data from a raw, unsanitized announce
   const blob = JSON.stringify(out);
   assert.ok(!/PII_|zxq/i.test(blob));
   for (const key of PII_KEYS) assert.ok(!blob.includes(`"${key}"`), key);
+});
+
+const farm = (id, start = '2026-12-01') => announcement({ id, title: 'Peternakan Ayam Ras', kbli: '01461', start, end: '2026-12-15' });
+
+test('a failing later page keeps the items already fetched and warns with the page number', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const f = makeFetch({ pages: [[farm(1)], [farm(2)], [farm(3)]], failPages: [2] });
+  const permits = await readSourcePermits(source, __dirname, f.fetchImpl, opts);
+  assert.deepEqual(permits.map((p) => p.external_id), ['1']);
+  assert.ok(warn.mock.calls.some((c) => /page 2/.test(String(c.arguments[0]))));
+  assert.equal(f.calls.filter((c) => c.includes('page=3')).length, 0);
+});
+
+test('a failing first page still throws (nothing was fetched)', async () => {
+  const f = makeFetch({ pages: [[farm(1)]], failPages: [1] });
+  await assert.rejects(() => readSourcePermits(source, __dirname, f.fetchImpl, opts), /HTTP 500/);
+});
+
+test('a payload without a data array is an error for that page, not silent success', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const bad1 = makeFetch({ pages: [[farm(1)]], rawPages: { 1: { current_page: 1, last_page: 5, message: 'oops' } } });
+  await assert.rejects(() => readSourcePermits(source, __dirname, bad1.fetchImpl, opts), /no data array/);
+
+  const bad2 = makeFetch({ pages: [[farm(1)], [farm(2)]], rawPages: { 2: { data: 'nope', last_page: 2 } } });
+  const permits = await readSourcePermits(source, __dirname, bad2.fetchImpl, opts);
+  assert.deepEqual(permits.map((p) => p.external_id), ['1']);
+  assert.ok(warn.mock.calls.some((c) => /page 2/.test(String(c.arguments[0])) && /no data array/.test(String(c.arguments[0]))));
+});
+
+test('max_runtime_ms stops the read and keeps what was fetched', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  let tick = 0;
+  const clock = () => (tick += 100000); // every check advances 100 s
+  const f = makeFetch({ pages: [[farm(1)], [farm(2)], [farm(3)], [farm(4)]] });
+  const permits = await readSourcePermits({ ...source, max_runtime_ms: 250000 }, __dirname, f.fetchImpl, { now: NOW, clock });
+  // clock: deadline = 100000 + 250000 = 350000; checks at 200000 (page 1), 300000 (page 2), 400000 (stop before page 3)
+  assert.deepEqual(permits.map((p) => p.external_id), ['1', '2']);
+  assert.ok(warn.mock.calls.some((c) => /max_runtime_ms/.test(String(c.arguments[0])) && /page 3/.test(String(c.arguments[0]))));
+  assert.equal(f.calls.filter((c) => c.includes('/api/announcements?')).length, 2);
+});
+
+test('max_pages truncating before the age cutoff is logged', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const f = makeFetch({ pages: [[farm(1)], [farm(2)], [farm(3)], [farm(4)]] });
+  await readSourcePermits({ ...source, max_pages: 2 }, __dirname, f.fetchImpl, opts);
+  assert.ok(warn.mock.calls.some((c) => /max_pages 2 reached/.test(String(c.arguments[0]))));
+  warn.mock.resetCalls();
+  await readSourcePermits({ ...source, max_pages: 4 }, __dirname, makeFetch({ pages: [[farm(1)], [farm(2)]] }).fetchImpl, opts);
+  assert.equal(warn.mock.calls.length, 0, 'no warning when the read ended at last_page');
+});
+
+test('syncPermitSources skips background_only sources unless asked by key', async () => {
+  const bg = { ...source, enabled: true, background_only: true };
+  const other = { key: 'other_json', name: 'Other', type: 'json_url', url: 'https://example.invalid/x.json', enabled: true };
+  const fetchImpl = async (url) => {
+    if (String(url).includes('example.invalid')) return { ok: true, status: 200, json: async () => [] };
+    return makeFetch({ pages: [fixtureItems()] }).fetchImpl(url);
+  };
+  const args = () => ({ ingestedPermits: [], statusHistory: [], ingestionRuns: [], now: NOW, baseDir: __dirname, fetchImpl });
+
+  const inline = await syncPermitSources({ ...args(), sources: [bg, other], skipBackgroundOnly: true });
+  assert.deepEqual(inline.run.source_keys, ['other_json']);
+  assert.deepEqual(inline.run.skipped_background_only, ['id_amdalnet_announcements']);
+
+  const byKey = await syncPermitSources({ ...args(), sources: [bg, other], sourceKey: bg.key, skipBackgroundOnly: true });
+  assert.deepEqual(byKey.run.source_keys, ['id_amdalnet_announcements']);
+  assert.equal(byKey.run.inserted, 1);
+
+  const background = await syncPermitSources({ ...args(), sources: [bg, other] });
+  assert.deepEqual(background.run.source_keys, ['id_amdalnet_announcements', 'other_json']);
 });
