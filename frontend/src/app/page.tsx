@@ -25,6 +25,7 @@ import Link from "next/link";
 import AuthModal from "../components/AuthModal";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
+import { defaultEmailSubject, templateFallbackNote } from "../lib/letterText";
 // PersonaSelector card-grid component available at ../components/PersonaSelector
 // Using a simpler grouped <select> dropdown for now
 
@@ -317,6 +318,9 @@ export default function Home() {
   const [emailSubject, setEmailSubject] = useState("");
   const [letterMode, setLetterMode] = useState<"concise" | "detailed">("concise");
   const [letterType, setLetterType] = useState<"objection" | "support">("objection");
+  // What the server actually generated; the toggle above can change after a letter exists.
+  const [generatedLetterType, setGeneratedLetterType] = useState<"objection" | "support">("objection");
+  const [letterFallbackNote, setLetterFallbackNote] = useState<string | null>(null);
   const [persona, setPersona] = useState("general");
   const [personaOptions, setPersonaOptions] = useState<{id: string; label: string; category: string; categoryLabel: string; description: string}[]>([]);
   const [recipientSuggestions, setRecipientSuggestions] = useState<RecipientSuggestion[]>([]);
@@ -453,12 +457,17 @@ export default function Home() {
   }, [hasApprovedAccess]);
 
   useEffect(() => {
+    // The note belongs to one generated letter; drop it when the letter is cleared.
+    if (!generatedLetter) setLetterFallbackNote(null);
+  }, [generatedLetter]);
+
+  useEffect(() => {
     if (!selectedPermit) {
       setEmailSubject("");
       return;
     }
-    setEmailSubject(`Objection to permit: ${selectedPermit.project_title}`);
-  }, [selectedPermit]);
+    setEmailSubject(defaultEmailSubject(generatedLetterType, selectedPermit.project_title));
+  }, [selectedPermit, generatedLetterType]);
 
   useEffect(() => {
     const loadRecipientSuggestions = async () => {
@@ -537,6 +546,7 @@ export default function Home() {
     setGeneratingLetter(true);
     setLetterError(null);
     setGeneratedLetter("");
+    setLetterFallbackNote(null);
     try {
       const generateHeaders: HeadersInit = {
         "Content-Type": "application/json",
@@ -564,6 +574,8 @@ export default function Home() {
       }
       const data = await res.json();
       setGeneratedLetter(stripMarkdownArtifacts(data.letter || ""));
+      setGeneratedLetterType(data.letterType === "support" ? "support" : "objection");
+      setLetterFallbackNote(templateFallbackNote(data.provenance?.fallbackUsed));
       fetchUsage(token);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -628,7 +640,7 @@ export default function Home() {
     const to = recipientEmail.trim();
     const subject =
       emailSubject.trim() ||
-      `Objection to permit: ${selectedPermit?.project_title || "Permit Concern"}`;
+      defaultEmailSubject(generatedLetterType, selectedPermit?.project_title);
     const body = stripMarkdownArtifacts(generatedLetter);
     return { to, subject, body };
   };
@@ -1214,7 +1226,7 @@ export default function Home() {
                   <div className="flex items-center justify-between mb-4">
                     <h3 className="text-base font-semibold flex items-center gap-2">
                       <FileText className="w-4 h-4 text-emerald-400" />
-                      Generated {letterType === "support" ? "Support" : "Objection"} Letter
+                      Generated {generatedLetterType === "support" ? "Support" : "Objection"} Letter
                     </h3>
                     <div className="flex items-center gap-2">
                       {saveMessage && <span className="text-xs text-emerald-400 animate-fade-in">{saveMessage}</span>}
@@ -1228,6 +1240,11 @@ export default function Home() {
                       </button>
                     </div>
                   </div>
+                  {letterFallbackNote && (
+                    <div role="status" className="mb-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 text-sm">
+                      {letterFallbackNote}
+                    </div>
+                  )}
                   <div className="bg-white rounded-xl p-6 text-sm leading-relaxed whitespace-pre-wrap text-slate-700 max-h-96 overflow-y-auto border border-slate-200">
                     {generatedLetter}
                   </div>

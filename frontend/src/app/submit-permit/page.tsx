@@ -6,6 +6,7 @@ import Link from "next/link";
 import { ArrowLeft, Save, AlertCircle, CheckCircle, MapPin, FileText, Activity } from "lucide-react";
 import Navbar from "../../components/Navbar";
 import Footer from "../../components/Footer";
+import { PERMIT_COUNTRIES } from "../../lib/countries";
 
 export default function SubmitPermit() {
     const router = useRouter();
@@ -133,11 +134,9 @@ export default function SubmitPermit() {
                                         required
                                     >
                                         <option value="">Select Country</option>
-                                        <option value="India">India</option>
-                                        <option value="USA">USA</option>
-                                        <option value="UK">UK</option>
-                                        <option value="Australia">Australia</option>
-                                        <option value="Canada">Canada</option>
+                                        {PERMIT_COUNTRIES.map((c) => (
+                                            <option key={c} value={c}>{c}</option>
+                                        ))}
                                     </select>
                                 </div>
                             </div>
