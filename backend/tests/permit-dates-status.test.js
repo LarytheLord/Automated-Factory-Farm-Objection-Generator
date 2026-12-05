@@ -175,3 +175,50 @@ test('priority: lapsed permits are not objection-relevant, like withdrawn and re
     assert.ok(scored.reasons.includes('permit is not actively objection-relevant'), `${status} reason`);
   }
 });
+
+// ---- review follow-ups ----
+
+test('IE dates are the Dublin calendar date, not the UTC date (summer time)', () => {
+  // 2026-07-01T00:00 Dublin (BST, UTC+1) is 2026-06-30T23:00Z
+  const local = Date.parse('2026-06-30T23:00:00Z');
+  const permit = transformIeNationalPlanningRecord(ieRecord({ ReceivedDate: local, DecisionDueDate: local }));
+  assert.equal(permit.published_at, '2026-07-01');
+  assert.equal(permit.decision_due_date, '2026-07-01');
+});
+
+test('IE dates in winter time match the UTC date', () => {
+  const local = Date.parse('2026-12-01T00:00:00Z');
+  const permit = transformIeNationalPlanningRecord(ieRecord({ ReceivedDate: local, DecisionDueDate: local }));
+  assert.equal(permit.published_at, '2026-12-01');
+});
+
+test('IE transform returns null, not a throw, for out-of-range epochs', () => {
+  for (const bad of [8.64e15 + 1, 1e20, -1e20]) {
+    let permit;
+    assert.doesNotThrow(() => {
+      permit = transformIeNationalPlanningRecord(ieRecord({ ReceivedDate: bad, DecisionDueDate: bad }));
+    });
+    assert.equal(permit.published_at, null);
+    assert.equal(permit.decision_due_date, null);
+  }
+});
+
+test('backfill never nulls out an existing stored date', async () => {
+  const stored = normalizePermit(
+    transformIeNationalPlanningRecord(ieRecord()),
+    IE_SOURCE,
+    '2026-12-05T10:00:00.000Z',
+  );
+  const store = [{ ...stored }];
+  // the source now returns the same application with no dates
+  await syncPermitSource({
+    source: IE_SOURCE,
+    ingestedPermits: store,
+    statusHistory: [],
+    now: new Date('2026-12-06T10:00:00.000Z'),
+    runId: 'r3',
+    fetchImpl: fakeFetch([ieRecord({ ReceivedDate: null, DecisionDueDate: null })]),
+  });
+  assert.equal(store[0].published_at, '2026-03-02');
+  assert.equal(store[0].decision_due_date, '2026-04-27');
+});

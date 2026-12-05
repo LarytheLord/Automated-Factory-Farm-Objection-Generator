@@ -444,6 +444,7 @@ function buildPublicPermitPreview(permit) {
         created_at: permit?.created_at || null,
         updated_at: permit?.updated_at || null,
         consultation_deadline: permit?.consultation_deadline || null,
+        decision_due_date: permit?.decision_due_date || null,
         observed_at: observedAtIso,
     };
 }

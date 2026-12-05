@@ -229,6 +229,22 @@ function cleanIeLocation(addr, authority) {
   return parts.join(' — ');
 }
 
+const DUBLIN_DATE_FORMAT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Dublin',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+// ArcGIS dates are epoch milliseconds for local midnight. Format the Dublin
+// calendar day so summer time (UTC+1) does not shift the date back by one.
+function epochMsToDublinDate(raw) {
+  if (raw === null || raw === undefined || raw === '' || !Number.isFinite(Number(raw))) return null;
+  const date = new Date(Number(raw));
+  if (Number.isNaN(date.getTime())) return null;
+  return DUBLIN_DATE_FORMAT.format(date);
+}
+
 function transformIeNationalPlanningRecord(record) {
   const appNum = normalizeText(pick(record, ['ApplicationNumber']), '');
   const authority = normalizeText(pick(record, ['PlanningAuthority']), 'Ireland');
@@ -236,15 +252,8 @@ function transformIeNationalPlanningRecord(record) {
   const addr = normalizeText(pick(record, ['DevelopmentAddress']), authority);
   const detailLink = normalizeText(pick(record, ['LinkAppDetails']), '');
 
-  const rawDate = pick(record, ['ReceivedDate']);
-  const publishedAt = rawDate && Number.isFinite(Number(rawDate))
-    ? new Date(Number(rawDate)).toISOString().slice(0, 10)
-    : null;
-
-  const rawDue = pick(record, ['DecisionDueDate']);
-  const deadline = rawDue && Number.isFinite(Number(rawDue))
-    ? new Date(Number(rawDue)).toISOString().slice(0, 10)
-    : null;
+  const publishedAt = epochMsToDublinDate(pick(record, ['ReceivedDate']));
+  const deadline = epochMsToDublinDate(pick(record, ['DecisionDueDate']));
 
   return {
     external_id: appNum,

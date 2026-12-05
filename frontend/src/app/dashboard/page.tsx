@@ -230,7 +230,8 @@ export default function Dashboard() {
     const CATEGORY_COLORS: Record<string, string> = { 'Red': '#EF4444', 'Orange': '#F97316', 'Green': '#22C55E', 'Unknown': '#6B7280' };
     const STATUS_COLORS: Record<string, string> = {
         approved: '#22C55E', pending: '#F59E0B', 'in process': '#3B82F6',
-        rejected: '#EF4444', 'under review': '#8B5CF6'
+        rejected: '#EF4444', 'under review': '#8B5CF6',
+        withdrawn: '#6B7280', lapsed: '#6B7280'
     };
     const pendingPermits = [...domainFilteredPermits]
         .filter((permit) => isActionableStatus(permit.status))
