@@ -125,8 +125,13 @@ const AU_NOT_PENDING_RE = /\b(completed|post-approval|lapsed|withdrawn|refused|a
 function inferAuStatus(record) {
   const status = normalizeText(pick(record, ['STATUS_DESCRIPTION', 'STAGE_NAME']), '');
   if (!status) return 'Pending';
-  if (AU_NOT_PENDING_RE.test(status)) return 'Approved';
-  return 'Pending';
+  if (!AU_NOT_PENDING_RE.test(status)) return 'Pending';
+  // Keep each terminal state distinct so the UI and objection priority do not
+  // treat a refused or withdrawn referral as an approval.
+  if (/\brefused\b/i.test(status)) return 'Rejected';
+  if (/\bwithdrawn\b/i.test(status)) return 'Withdrawn';
+  if (/\blapsed\b/i.test(status)) return 'Lapsed';
+  return 'Approved';
 }
 
 function transformAuEpbcRecord(record) {
@@ -252,7 +257,9 @@ function transformIeNationalPlanningRecord(record) {
     notes: `${authority} planning application ${appNum}. ${desc.slice(0, 400)}`,
     source_url: detailLink || 'https://www.planning.gov.ie/',
     published_at: publishedAt,
-    consultation_deadline: deadline,
+    // DecisionDueDate is the council's decision deadline, not the end of the
+    // objection window, so it is not exposed as consultation_deadline.
+    decision_due_date: deadline,
   };
 }
 

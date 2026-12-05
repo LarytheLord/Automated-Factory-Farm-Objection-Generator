@@ -1060,6 +1060,12 @@ export default function Home() {
                         value={parseDateForDisplay(selectedPermitNotes.consultationDeadline)}
                       />
                     )}
+                    {selectedPermit.decision_due_date && (
+                      <DetailRow
+                        label="Decision due"
+                        value={parseDateForDisplay(String(selectedPermit.decision_due_date))}
+                      />
+                    )}
                     {selectedPermitNotes.publishedAt && (
                       <DetailRow label="Published" value={parseDateForDisplay(selectedPermitNotes.publishedAt)} />
                     )}

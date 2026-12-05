@@ -75,6 +75,19 @@ function buildPermitKey(sourceKey, rawPermit) {
   return `${sourceKey}:${title}:${location}:${country}`;
 }
 
+const PERMIT_DATE_FIELDS = ['published_at', 'consultation_deadline', 'decision_due_date'];
+
+// Source-provided dates (YYYY-MM-DD). Kept separate from created_at/updated_at,
+// which only record when this system saw the permit.
+function pickPermitDates(rawPermit) {
+  const dates = {};
+  for (const field of PERMIT_DATE_FIELDS) {
+    const value = normalizeText(rawPermit?.[field], '');
+    if (value) dates[field] = value;
+  }
+  return dates;
+}
+
 function normalizePermit(rawPermit, source, nowIso) {
   const sourceKey = normalizeText(source?.key, 'unknown_source');
   const ingestKey = buildPermitKey(sourceKey, rawPermit);
@@ -93,6 +106,7 @@ function normalizePermit(rawPermit, source, nowIso) {
     notes: normalizeText(rawPermit.notes, ''),
     source_url: normalizeText(rawPermit.source_url, normalizeText(source?.url, '')),
     source_name: normalizeText(source?.name, sourceKey),
+    ...pickPermitDates(rawPermit),
     first_seen_at: nowIso,
     last_seen_at: nowIso,
     created_at: nowIso,
@@ -516,6 +530,9 @@ async function syncPermitSource({ source, ingestedPermits, statusHistory, now, b
       existing.source_url = normalized.source_url;
       existing.source_name = normalized.source_name;
       existing.external_id = normalized.external_id;
+      for (const field of PERMIT_DATE_FIELDS) {
+        if (normalized[field]) existing[field] = normalized[field];
+      }
       existing.last_seen_at = nowIso;
       existing.updated_at = nowIso;
 

@@ -22,6 +22,7 @@ interface Permit {
     source_payload?: unknown;
     external_id?: string;
     consultation_deadline?: string;
+    decision_due_date?: string;
     published_at?: string;
     updated_at?: string;
     created_at?: string;
@@ -442,7 +443,7 @@ export default function Dashboard() {
                                             <div>
                                                 <p className="text-sm font-medium">{permit.project_title}</p>
                                                 <p className="text-xs text-gray-500 mt-1">
-                                                    {permit.location || permit.country} • Status: {titleCase(permit.status)} • Deadline: {formatDate(permit.consultation_deadline)}
+                                                    {permit.location || permit.country} • Status: {titleCase(permit.status)} • {permit.consultation_deadline || !permit.decision_due_date ? `Deadline: ${formatDate(permit.consultation_deadline)}` : `Decision due: ${formatDate(permit.decision_due_date)}`}
                                                 </p>
                                                 {permit.external_id && (
                                                     <p className="text-xs text-gray-500 mt-1">Reference: {permit.external_id}</p>
