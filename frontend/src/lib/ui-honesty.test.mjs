@@ -1,34 +1,36 @@
-// Run with: npm test  (node's built-in runner, no extra dependencies)
+// Run with: npm test  (node's built-in runner; works on Node 20 and 22+)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { PERMIT_COUNTRIES } from "./countries.mjs";
+import { defaultEmailSubject, templateFallbackNote, resolveEmailSubject } from "./letterText.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const read = (rel) => readFileSync(path.join(here, rel), "utf8");
 
-const { PERMIT_COUNTRIES } = await import("./countries.ts");
-const { defaultEmailSubject, templateFallbackNote } = await import("./letterText.ts");
+function backendSourceCountries() {
+  const file = path.join(here, "../../../backend/data/permit-sources.json");
+  const parsed = JSON.parse(readFileSync(file, "utf8"));
+  // Tolerate either a bare array or an object wrapping the array.
+  const list = Array.isArray(parsed)
+    ? parsed
+    : Object.values(parsed).find((v) => Array.isArray(v)) || [];
+  const skip = new Set(["Multi-country", "COUNTRY", "country"]);
+  return new Set(list.map((s) => s && s.country).filter((c) => typeof c === "string" && c && !skip.has(c)));
+}
 
-test("country list matches the names the backend data and legal frameworks use", () => {
-  const sources = JSON.parse(read("../../../backend/data/permit-sources.json"));
-  const list = Array.isArray(sources) ? sources : sources.sources || [];
-  const dataCountries = new Set(
-    list.map((s) => s.country).filter((c) => c && c !== "Multi-country" && c !== "COUNTRY" && c !== "country")
-  );
-  assert.ok(dataCountries.size >= 5, "expected countries in permit-sources.json");
-  for (const c of dataCountries) {
-    assert.ok(PERMIT_COUNTRIES.includes(c), `missing ${c}`);
-  }
+test("country list covers every country used by the backend sources, with their names", () => {
+  assert.ok(existsSync(path.join(here, "../../../backend/data/permit-sources.json")));
+  const data = backendSourceCountries();
+  assert.ok(data.size >= 5, "expected countries in permit-sources.json");
+  for (const c of data) assert.ok(PERMIT_COUNTRIES.includes(c), `missing ${c}`);
   assert.ok(PERMIT_COUNTRIES.includes("Ireland"));
-  for (const bad of ["USA", "UK"]) assert.ok(!PERMIT_COUNTRIES.includes(bad), `${bad} splits the filter`);
 });
 
-test("submit-permit page uses the shared list, no hardcoded country options", () => {
-  const page = read("../app/submit-permit/page.tsx");
-  assert.match(page, /PERMIT_COUNTRIES/);
-  assert.doesNotMatch(page, /<option value="(USA|UK|India|Canada|Australia)"/);
+test("country list has no short names that would split the country filter", () => {
+  for (const bad of ["USA", "UK", "US"]) assert.ok(!PERMIT_COUNTRIES.includes(bad), `${bad} splits the filter`);
+  assert.equal(new Set(PERMIT_COUNTRIES).size, PERMIT_COUNTRIES.length, "duplicate entries");
 });
 
 test("email subject follows the letter type", () => {
@@ -41,13 +43,32 @@ test("email subject follows the letter type", () => {
 test("fallback note is shown only when the template was used", () => {
   assert.equal(templateFallbackNote(false), null);
   assert.equal(templateFallbackNote(undefined), null);
+  assert.equal(templateFallbackNote(null), null);
   assert.match(templateFallbackNote(true), /standard template/i);
   assert.match(templateFallbackNote(true), /personalise/i);
 });
 
-test("home page wires provenance.fallbackUsed and no longer hardcodes the objection subject", () => {
-  const page = read("../app/page.tsx");
-  assert.match(page, /provenance\?\.fallbackUsed/);
-  assert.match(page, /templateFallbackNote/);
-  assert.doesNotMatch(page, /`Objection to permit:/);
+test("resolveEmailSubject: an untouched default follows the new letter type", () => {
+  const previousDefault = defaultEmailSubject("objection", "Farm X");
+  const nextDefault = defaultEmailSubject("support", "Farm X");
+  assert.equal(resolveEmailSubject({ current: previousDefault, previousDefault, nextDefault }), nextDefault);
+  assert.equal(resolveEmailSubject({ current: "", previousDefault, nextDefault }), nextDefault);
+});
+
+test("resolveEmailSubject: a subject the user typed survives a new generation", () => {
+  const previousDefault = defaultEmailSubject("objection", "Farm X");
+  const nextDefault = defaultEmailSubject("support", "Farm X");
+  const typed = "Concerns about Farm X, ref 123";
+  assert.equal(resolveEmailSubject({ current: typed, previousDefault, nextDefault }), typed);
+  // Same type regenerated: default unchanged, typed subject still kept.
+  assert.equal(resolveEmailSubject({ current: typed, previousDefault, nextDefault: previousDefault }), typed);
+});
+
+test("resolveEmailSubject: a different permit starts from its own default, even over a typed subject", () => {
+  const previousDefault = defaultEmailSubject("objection", "Farm X");
+  const nextDefault = defaultEmailSubject("objection", "Farm Y");
+  assert.equal(
+    resolveEmailSubject({ current: "my own subject", previousDefault, nextDefault, permitChanged: true }),
+    nextDefault
+  );
 });

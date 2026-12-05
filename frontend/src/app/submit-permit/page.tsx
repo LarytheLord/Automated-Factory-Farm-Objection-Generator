@@ -6,7 +6,7 @@ import Link from "next/link";
 import { ArrowLeft, Save, AlertCircle, CheckCircle, MapPin, FileText, Activity } from "lucide-react";
 import Navbar from "../../components/Navbar";
 import Footer from "../../components/Footer";
-import { PERMIT_COUNTRIES } from "../../lib/countries";
+import { PERMIT_COUNTRIES } from "../../lib/countries.mjs";
 
 export default function SubmitPermit() {
     const router = useRouter();

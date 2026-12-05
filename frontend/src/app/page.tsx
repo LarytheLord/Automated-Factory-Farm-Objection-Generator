@@ -25,7 +25,7 @@ import Link from "next/link";
 import AuthModal from "../components/AuthModal";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
-import { defaultEmailSubject, templateFallbackNote } from "../lib/letterText";
+import { defaultEmailSubject, resolveEmailSubject, templateFallbackNote } from "../lib/letterText.mjs";
 // PersonaSelector card-grid component available at ../components/PersonaSelector
 // Using a simpler grouped <select> dropdown for now
 
@@ -461,12 +461,24 @@ export default function Home() {
     if (!generatedLetter) setLetterFallbackNote(null);
   }, [generatedLetter]);
 
+  const lastSubjectDefault = useRef<{ permitId: unknown; value: string }>({ permitId: null, value: "" });
   useEffect(() => {
     if (!selectedPermit) {
+      lastSubjectDefault.current = { permitId: null, value: "" };
       setEmailSubject("");
       return;
     }
-    setEmailSubject(defaultEmailSubject(generatedLetterType, selectedPermit.project_title));
+    const previous = lastSubjectDefault.current;
+    const nextDefault = defaultEmailSubject(generatedLetterType, selectedPermit.project_title);
+    lastSubjectDefault.current = { permitId: selectedPermit.id, value: nextDefault };
+    setEmailSubject((current) =>
+      resolveEmailSubject({
+        current,
+        previousDefault: previous.value,
+        nextDefault,
+        permitChanged: previous.permitId !== selectedPermit.id,
+      })
+    );
   }, [selectedPermit, generatedLetterType]);
 
   useEffect(() => {

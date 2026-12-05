@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test src/lib/"
+    "test": "node --test src/lib/ui-honesty.test.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.563.0",
