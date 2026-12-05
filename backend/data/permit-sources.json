@@ -258,5 +258,24 @@
     "enabled": false,
     "poll_interval_hours": 24,
     "notes": "Official OCMMS pending consent search used for farm-related pending applications (state/district level)."
+  },
+  {
+    "key": "id_amdalnet_announcements",
+    "name": "Kementerian Lingkungan Hidup (Amdalnet) Public Announcements",
+    "country": "Indonesia",
+    "publisher": "Kementerian Lingkungan Hidup (Amdalnet)",
+    "trust_level": "official",
+    "type": "amdalnet_announcements",
+    "tier": "slow",
+    "transform": "id_amdalnet_announcements",
+    "url": "https://amdalnet.kemenlh.go.id/api/announcements",
+    "max_pages": 40,
+    "max_age_days": 35,
+    "request_delay_ms": 1000,
+    "retries": 2,
+    "timeout_ms": 60000,
+    "enabled": true,
+    "poll_interval_hours": 24,
+    "notes": "Official Amdalnet announcements API (public JSON, 10 per page, newest first, about 11 new per day). Only livestock items are kept (KBLI 014x, or a livestock word in the title, never KBLI 10xx/11xx/46xx/47xx/55xx/56xx). Each item is a 14 day public comment window. Personal fields (contact names, addresses, initiator) are dropped before mapping and never stored. About 1 in 500 announcements is livestock, and the server needs about 5 seconds per page, so a full 40 page run takes several minutes."
   }
 ]

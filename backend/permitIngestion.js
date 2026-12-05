@@ -1,6 +1,13 @@
 const fs = require('fs');
 const path = require('path');
-const { getSourceTransformer } = require('./permitSourceTransforms');
+const {
+  getSourceTransformer,
+  transformIdAmdalnetAnnouncement,
+  sanitizeAmdalnetAnnouncement,
+  isAmdalnetLivestockAnnouncement,
+  amdalnetDatePart,
+  jakartaDateString,
+} = require('./permitSourceTransforms');
 
 function normalizeText(value, fallback = '') {
   if (value === null || value === undefined) return fallback;
@@ -390,7 +397,112 @@ async function readCsvUrlPermits(source, fetchImpl) {
   return records;
 }
 
-async function readSourcePermits(source, baseDir, fetchImpl) {
+// ─── Indonesia Amdalnet announcements (paginated JSON, public, read-only) ───
+
+const AMDALNET_DEFAULT_URL = 'https://amdalnet.kemenlh.go.id/api/announcements';
+
+function sleep(ms) {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+async function fetchJsonWithStatus(url, fetchImpl, timeoutMs) {
+  const fetcher = getFetcher(fetchImpl);
+  const timeout = withTimeout(timeoutMs);
+  try {
+    const response = await fetcher(url, { signal: timeout.signal, headers: { Accept: 'application/json' } });
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status} ${response.statusText}`);
+      error.status = response.status;
+      throw error;
+    }
+    return await response.json();
+  } finally {
+    timeout.clear();
+  }
+}
+
+// Sequential, polite client: at least delayMs between requests, retries on network errors,
+// timeouts and HTTP 5xx or 429. Other 4xx answers are final.
+function createAmdalnetClient({ fetchImpl, timeoutMs, delayMs, retries }) {
+  let requested = false;
+  return async function getJson(url) {
+    let lastError;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      if (requested) await sleep(delayMs * (attempt + 1));
+      requested = true;
+      try {
+        return await fetchJsonWithStatus(url, fetchImpl, timeoutMs);
+      } catch (error) {
+        lastError = error;
+        const status = Number(error?.status);
+        if (status >= 400 && status < 500 && status !== 429) break;
+      }
+    }
+    throw lastError;
+  };
+}
+
+async function readAmdalnetPermits(source, fetchImpl, options = {}) {
+  const baseUrl = normalizeText(source.url, AMDALNET_DEFAULT_URL).replace(/\?.*$/, '');
+  const origin = new URL(baseUrl).origin;
+  const now = options.now instanceof Date ? options.now : new Date();
+  const positive = (value, fallback) => (Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback);
+  const maxPages = positive(source.max_pages, 40);
+  const maxAgeDays = positive(source.max_age_days, 35);
+  const delayMs = Number.isFinite(source.request_delay_ms) && source.request_delay_ms >= 0 ? source.request_delay_ms : 1000;
+  const retries = Number.isFinite(source.retries) && source.retries >= 0 ? Math.floor(source.retries) : 2;
+  const getJson = createAmdalnetClient({ fetchImpl, timeoutMs: source.timeout_ms || 60000, delayMs, retries });
+
+  const cutoff = new Date(`${jakartaDateString(now)}T00:00:00Z`);
+  cutoff.setUTCDate(cutoff.getUTCDate() - maxAgeDays);
+  const cutoffDate = cutoff.toISOString().slice(0, 10);
+
+  const farms = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    const payload = await getJson(`${baseUrl}?page=${page}`);
+    const items = Array.isArray(payload?.data) ? payload.data.map(sanitizeAmdalnetAnnouncement) : [];
+    if (items.length === 0) break;
+
+    // Newest first: once the newest item on a page is too old, everything after it is too.
+    const newest = items
+      .map((item) => amdalnetDatePart(item.start_date) || amdalnetDatePart(item.created_at))
+      .filter(Boolean)
+      .sort()
+      .pop();
+    if (newest && newest < cutoffDate) break;
+
+    farms.push(...items.filter(isAmdalnetLivestockAnnouncement));
+
+    const lastPage = Number(payload?.last_page);
+    if (Number.isFinite(lastPage) && page >= lastPage) break;
+  }
+
+  // Resolve names once per run. A failed lookup leaves the id in the location text.
+  const context = { now, provinces: new Map(), districts: new Map() };
+  if (farms.length > 0) {
+    try {
+      const provinces = await getJson(`${origin}/api/provinces`);
+      for (const row of Array.isArray(provinces?.data) ? provinces.data : []) {
+        if (row?.id !== undefined && row?.name) context.provinces.set(String(row.id), String(row.name));
+      }
+    } catch (_error) {
+      // keep ids
+    }
+    const districtIds = [...new Set(farms.map((item) => normalizeText(item.project?.auth_district, '')).filter(Boolean))];
+    for (const districtId of districtIds) {
+      try {
+        const district = await getJson(`${origin}/api/districts/${encodeURIComponent(districtId)}`);
+        if (district?.name) context.districts.set(districtId, String(district.name));
+      } catch (_error) {
+        // keep id
+      }
+    }
+  }
+
+  return farms.map((item) => transformIdAmdalnetAnnouncement(item, source, context));
+}
+
+async function readSourcePermits(source, baseDir, fetchImpl, options = {}) {
   const type = normalizeText(source.type, 'local_file');
 
   if (type === 'local_file') {
@@ -404,6 +516,9 @@ async function readSourcePermits(source, baseDir, fetchImpl) {
   }
   if (type === 'csv_url') {
     return readCsvUrlPermits(source, fetchImpl);
+  }
+  if (type === 'amdalnet_announcements') {
+    return readAmdalnetPermits(source, fetchImpl, options);
   }
 
   throw new Error(`Unsupported source type: ${type}`);
@@ -429,7 +544,7 @@ async function previewPermitSource({
   }
 
   const nowIso = now.toISOString();
-  const rawPermits = await readSourcePermits(source, baseDir, fetchImpl);
+  const rawPermits = await readSourcePermits(source, baseDir, fetchImpl, { now });
   const normalized = [];
   const errorMessages = [];
 
@@ -473,7 +588,7 @@ async function syncPermitSource({ source, ingestedPermits, statusHistory, now, b
   const existingByKey = new Map(ingestedPermits.map((permit) => [permit.ingest_key || permit.id, permit]));
   const seenKeys = new Set();
 
-  const rawPermits = await readSourcePermits(source, baseDir, fetchImpl);
+  const rawPermits = await readSourcePermits(source, baseDir, fetchImpl, { now });
   stats.fetched = rawPermits.length;
 
   for (const rawPermit of rawPermits) {

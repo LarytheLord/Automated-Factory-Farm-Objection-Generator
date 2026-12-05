@@ -5,6 +5,7 @@
   "scripts": {
     "start": "node start-with-optional-sync.js",
     "dev": "node --max-old-space-size=512 server.js",
+    "test": "node --test tests/",
     "migrate:access-approvals": "node scripts/migrations/migrate-access-approvals.js",
     "migrate:feedback-submissions": "node scripts/migrations/migrate-feedback-submissions.js",
     "migrate:json-accounts": "node scripts/migrations/migrate-json-accounts-to-supabase.js",
