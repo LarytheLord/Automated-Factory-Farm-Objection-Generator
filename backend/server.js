@@ -244,6 +244,7 @@ const FALLBACK_TRUSTED_SOURCE_KEYS = new Set([
     'us_nc_deq_application_tracker',
     'au_epbc_referrals',
     'ie_epa_leap',
+    'id_amdalnet_announcements',
     'ca_on_ero_instruments',
     'in_parivesh_seiaa_pending_ec',
     'in_ocmms_pending_consent',
@@ -352,6 +353,7 @@ function hasTrustedSourceUrl(permit) {
                 host === 'data.epa.ie' ||
                 host === 'www.data.epa.ie' ||
                 host === 'leap.epa.ie' ||
+                host === 'amdalnet.kemenlh.go.id' ||
                 host === 'ero.ontario.ca' ||
                 host === 'consult.environment-agency.gov.uk' ||
                 host === 'environmentclearance.nic.in' ||
@@ -2155,6 +2157,16 @@ function getCountryLegalFramework(country, jurisdiction) {
 - Wildlife Acts 1976 to 2018 — protection of habitats, protected species and Natural Heritage Areas potentially affected by emissions and runoff
 - Aarhus Convention (transposed via Directives 2003/4/EC and 2003/35/EC) — public right to environmental information, participation in licensing decisions, and access to justice`,
 
+        // Indonesia: only items checked against primary sources are listed (see docs/research/indonesia/out-e-verified.md).
+        // UNVERIFIED and deliberately not stated here: whether UKL-UPL has its own announcement or comment rules
+        // (the 10 working day period above is the AMDAL rule), what PP 28/2025 changed for environmental approval,
+        // and whether Permen LHK 4/2021 has since been amended or replaced (Permen LH/BPLH 4/2026 was not opened).
+        'Indonesia': `
+- UU 32/2009 (Undang-Undang) on Environmental Protection and Management - the national framework statute for environmental protection and management
+- PP 22/2021 (Peraturan Pemerintah, environmental approval) - Articles 28 to 35 on public participation: the planned activity is announced, people directly affected may send written comments within 10 working days of an AMDAL announcement, and the review team also posts the announcement online so interested members of the public can comment within 10 working days
+- Permen LHK 4/2021 (Annex I) - list of activities that need AMDAL, UKL-UPL or SPPL: livestock needs UKL-UPL above size thresholds (for example broiler grow-out 50,001 or more birds per cycle, layers 11,501 or more, pigs 501 or more, dairy cattle 46 or more, beef cattle 51 or more for breeding and 61 or more for fattening); AMDAL is required at any size when the site is inside or directly borders a protected area (kawasan lindung)
+- PP 28/2025 on risk-based business licensing (OSS-RBA) - replaced PP 5/2021`,
+
         'Australia': `
 - Environment Protection and Biodiversity Conservation Act 1999 (EPBC Act) — Federal environmental protection
 - Environmental Planning and Assessment Act 1979 (NSW) — State development approval requirements
@@ -2209,6 +2221,7 @@ function generateTemplatedLetter(details, mode = 'concise', personaId = 'general
         'United Kingdom': 'Head of Planning\nLocal Planning Authority',
         'European Union': 'Director\nEnvironmental Protection Agency',
         'Ireland': 'Licensing Unit\nEnvironmental Protection Agency (EPA)',
+        'Indonesia': 'Head of the Environment Agency (Dinas Lingkungan Hidup, DLH)\nRegency/City or Province',
         'Australia': 'Director\nEnvironment Protection Authority',
         'Canada': 'Director\nProvincial Ministry of Environment',
     };
@@ -2377,6 +2390,7 @@ function generateDetailedSupportLetter(details, personaId = 'general') {
         'United States': 'Director\nState Department of Environmental Quality',
         'United Kingdom': 'Head of Planning\nLocal Planning Authority',
         'Ireland': 'Licensing Unit\nEnvironmental Protection Agency (EPA)',
+        'Indonesia': 'Head of the Environment Agency (Dinas Lingkungan Hidup, DLH)\nRegency/City or Province',
         'Australia': 'Director\nEnvironment Protection Authority',
         'Canada': 'Director\nProvincial Ministry of Environment',
     };
@@ -2879,6 +2893,9 @@ app.post('/api/admin/permit-sources/validate', authenticateToken, requireAdmin, 
             preview,
             dryRun: run,
             report,
+            ...(source.background_only === true && {
+                warning: 'This source is background_only: validation read it twice inline (preview and dry run) and can take minutes.',
+            }),
         });
     } catch (error) {
         return res.status(500).json({ error: 'Failed to validate source' });
@@ -2952,6 +2969,8 @@ app.post('/api/admin/permit-sources/sync', authenticateToken, requireAdmin, asyn
             statusHistory: permitStatusHistoryData,
             ingestionRuns: ingestionRunsData,
             baseDir: __dirname,
+            // background_only sources (minutes per read) run here only when asked for by sourceKey
+            skipBackgroundOnly: true,
         });
 
         if (ingestionRunsData.length > 1000) {
@@ -3070,12 +3089,13 @@ app.get('/api/legal-frameworks', (req, res) => {
             { country: 'United Kingdom', laws: 7, keyLaw: 'Town and Country Planning Act 1990', status: 'Active' },
             { country: 'European Union', laws: 7, keyLaw: 'Industrial Emissions Directive (IED 2.0)', status: 'Active' },
             { country: 'Ireland', laws: 10, keyLaw: 'Environmental Protection Agency Act 1992 (IE Licensing)', status: 'Active' },
+            { country: 'Indonesia', laws: 4, keyLaw: 'UU 32/2009 on Environmental Protection and Management', status: 'Active' },
             { country: 'Australia', laws: 5, keyLaw: 'EPBC Act 1999', status: 'Active' },
             { country: 'Canada', laws: 5, keyLaw: 'Canadian Environmental Protection Act', status: 'Active' },
         ],
-        totalLaws: 50,
-        totalCountries: 9,
-        lastUpdated: '2026-06-07'
+        totalLaws: 54,
+        totalCountries: 10,
+        lastUpdated: '2026-12-05'
     });
 });
 
@@ -3239,7 +3259,16 @@ function jsonErrorHandler(err, req, res, next) {
 app.use(jsonErrorHandler);
 
 // Export the app for use in root server
-module.exports = { app, jsonErrorHandler };
+module.exports = {
+    app,
+    jsonErrorHandler,
+    // exported for tests
+    getCountryLegalFramework,
+    generateTemplatedLetter,
+    buildTrustedSourceSet,
+    isTrustedPermitRecord,
+    isPendingPermitStatus,
+};
 
 // Start listening when run directly (standalone deploy / DigitalOcean)
 if (require.main === module) {

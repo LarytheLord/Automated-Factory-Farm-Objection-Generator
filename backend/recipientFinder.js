@@ -476,6 +476,28 @@ function buildOfficialFallbacks(permit) {
     });
   }
 
+  if (sourceKey === 'id_amdalnet_announcements' || normalizeCountry(country) === 'indonesia') {
+    // No verified DLH email or URL: the announcement names only an authority level and an
+    // Amdalnet district id, so the office has to be looked up by the user.
+    suggestions.push({
+      id: 'indonesia-dlh',
+      label: 'Dinas Lingkungan Hidup (DLH) of the regency/city or province named in the announcement',
+      type: 'webform',
+      confidence: 'inferred',
+      reason: 'The environment agency of the regency/city or province that holds the permit authority. Look up its address on the local government site.',
+      score: 60,
+    });
+    suggestions.push({
+      id: 'indonesia-klh-amdalnet',
+      label: 'Kementerian Lingkungan Hidup - Amdalnet',
+      type: 'webform',
+      confidence: 'official',
+      action_url: 'https://amdalnet.kemenlh.go.id/',
+      reason: 'Official Amdalnet portal that publishes the announcement. The exact comment channel for a UKL-UPL notice is unverified.',
+      score: 45,
+    });
+  }
+
   if (sourceKey === 'au_epbc_referrals') {
     suggestions.push({
       id: 'australia-epbc-referrals',
@@ -665,6 +687,7 @@ function getRecipientSuggestions(permit) {
 }
 
 module.exports = {
+  buildOfficialFallbacks,
   extractEmailsFromText,
   extractEmailsFromPermit,
   getRecipientSuggestions,
