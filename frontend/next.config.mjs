@@ -24,8 +24,7 @@ const apiProxyTarget = normalizeApiProxyTarget(
 );
 
 const nextConfig = {
-  typescript: { ignoreBuildErrors: true },
-  eslint: { ignoreDuringBuilds: true },
+  turbopack: { root: import.meta.dirname },
   experimental: {
     serverActions: {
       bodySizeLimit: '2mb',
