@@ -24,7 +24,7 @@
     "activism"
   ],
   "author": "Open Permit Team",
-  "license": "ISC",
+  "license": "AGPL-3.0-only",
   "dependencies": {
     "express": "^4.18.2",
     "next": "^14.2.35"
