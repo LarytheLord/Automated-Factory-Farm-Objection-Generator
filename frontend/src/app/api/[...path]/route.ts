@@ -108,9 +108,10 @@ async function proxyRequest(req: NextRequest, path: string[]) {
   });
 }
 
-async function handler(req: NextRequest, context: { params: { path: string[] } }) {
+async function handler(req: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   try {
-    return await proxyRequest(req, context.params.path || []);
+    const { path } = await context.params;
+    return await proxyRequest(req, path || []);
   } catch (error) {
     return NextResponse.json(
       {

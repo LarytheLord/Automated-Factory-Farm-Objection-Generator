@@ -125,8 +125,13 @@ const AU_NOT_PENDING_RE = /\b(completed|post-approval|lapsed|withdrawn|refused|a
 function inferAuStatus(record) {
   const status = normalizeText(pick(record, ['STATUS_DESCRIPTION', 'STAGE_NAME']), '');
   if (!status) return 'Pending';
-  if (AU_NOT_PENDING_RE.test(status)) return 'Approved';
-  return 'Pending';
+  if (!AU_NOT_PENDING_RE.test(status)) return 'Pending';
+  // Keep each terminal state distinct so the UI and objection priority do not
+  // treat a refused or withdrawn referral as an approval.
+  if (/\brefused\b/i.test(status)) return 'Rejected';
+  if (/\bwithdrawn\b/i.test(status)) return 'Withdrawn';
+  if (/\blapsed\b/i.test(status)) return 'Lapsed';
+  return 'Approved';
 }
 
 function transformAuEpbcRecord(record) {
@@ -224,6 +229,22 @@ function cleanIeLocation(addr, authority) {
   return parts.join(' — ');
 }
 
+const DUBLIN_DATE_FORMAT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Dublin',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+// ArcGIS dates are epoch milliseconds for local midnight. Format the Dublin
+// calendar day so summer time (UTC+1) does not shift the date back by one.
+function epochMsToDublinDate(raw) {
+  if (raw === null || raw === undefined || raw === '' || !Number.isFinite(Number(raw))) return null;
+  const date = new Date(Number(raw));
+  if (Number.isNaN(date.getTime())) return null;
+  return DUBLIN_DATE_FORMAT.format(date);
+}
+
 function transformIeNationalPlanningRecord(record) {
   const appNum = normalizeText(pick(record, ['ApplicationNumber']), '');
   const authority = normalizeText(pick(record, ['PlanningAuthority']), 'Ireland');
@@ -231,15 +252,8 @@ function transformIeNationalPlanningRecord(record) {
   const addr = normalizeText(pick(record, ['DevelopmentAddress']), authority);
   const detailLink = normalizeText(pick(record, ['LinkAppDetails']), '');
 
-  const rawDate = pick(record, ['ReceivedDate']);
-  const publishedAt = rawDate && Number.isFinite(Number(rawDate))
-    ? new Date(Number(rawDate)).toISOString().slice(0, 10)
-    : null;
-
-  const rawDue = pick(record, ['DecisionDueDate']);
-  const deadline = rawDue && Number.isFinite(Number(rawDue))
-    ? new Date(Number(rawDue)).toISOString().slice(0, 10)
-    : null;
+  const publishedAt = epochMsToDublinDate(pick(record, ['ReceivedDate']));
+  const deadline = epochMsToDublinDate(pick(record, ['DecisionDueDate']));
 
   return {
     external_id: appNum,
@@ -252,7 +266,9 @@ function transformIeNationalPlanningRecord(record) {
     notes: `${authority} planning application ${appNum}. ${desc.slice(0, 400)}`,
     source_url: detailLink || 'https://www.planning.gov.ie/',
     published_at: publishedAt,
-    consultation_deadline: deadline,
+    // DecisionDueDate is the council's decision deadline, not the end of the
+    // objection window, so it is not exposed as consultation_deadline.
+    decision_due_date: deadline,
   };
 }
 
@@ -283,6 +299,211 @@ function transformArkansasDeqRecord(record) {
   };
 }
 
+// ─── Indonesia: Amdalnet public announcements (Kementerian Lingkungan Hidup) ───
+// Source: GET https://amdalnet.kemenlh.go.id/api/announcements?page=N (public JSON, Laravel
+// paginator). Each announcement opens a 14 day public comment window. The raw items also carry
+// personal data (contact names, addresses, initiator). Only the fields listed in
+// AMDALNET_PROJECT_FIELDS / AMDALNET_TOP_FIELDS are ever copied; everything else is dropped
+// before filtering or mapping, so personal data cannot reach the permit store.
+
+const AMDALNET_BASE_URL = 'https://amdalnet.kemenlh.go.id';
+const AMDALNET_SOURCE_NAME = 'Kementerian Lingkungan Hidup (Amdalnet)';
+const AMDALNET_TOP_FIELDS = ['id', 'project_id', 'project_result', 'start_date', 'end_date', 'created_at'];
+const AMDALNET_PROJECT_FIELDS = [
+  'project_title',
+  'kbli',
+  'sector',
+  'authority',
+  'auth_province',
+  'auth_district',
+  'scale',
+  'scale_unit',
+  'risk_level',
+  'kawasan_lindung',
+  'registration_no',
+  'required_doc',
+];
+
+// KBLI 2020 group 014 (livestock): 0141 cattle and buffalo, 0142 horses and other equines,
+// 0143 camels, 0144 sheep and goats, 0145 pigs, 0146 poultry, 0149 other livestock.
+const AMDALNET_LIVESTOCK_KBLI_RE = /^014[1234569]/;
+// Food manufacturing, beverages, trade and food service are never farms even when the title
+// says "ayam" or "sapi" (meat processing, shops, restaurants).
+const AMDALNET_NON_FARM_KBLI_RE = /^(10|11|46|47|55|56)\d{3}/;
+const AMDALNET_LIVESTOCK_TEXT_RE = /\b(peternakan|ternak|ayam ras|unggas|babi|sapi)\b/i;
+
+function sanitizeAmdalnetAnnouncement(item) {
+  const source = item && typeof item === 'object' ? item : {};
+  const project = source.project && typeof source.project === 'object' ? source.project : {};
+  const clean = {};
+  for (const key of AMDALNET_TOP_FIELDS) {
+    if (source[key] !== undefined && source[key] !== null) clean[key] = source[key];
+  }
+  clean.project = {};
+  for (const key of AMDALNET_PROJECT_FIELDS) {
+    if (project[key] !== undefined && project[key] !== null) clean.project[key] = project[key];
+  }
+  return clean;
+}
+
+function isAmdalnetLivestockAnnouncement(item) {
+  const project = item?.project || {};
+  const kbli = normalizeText(project.kbli, '');
+  if (AMDALNET_LIVESTOCK_KBLI_RE.test(kbli)) return true;
+  if (AMDALNET_NON_FARM_KBLI_RE.test(kbli)) return false;
+  const text = [project.project_title, project.sector].map((part) => normalizeText(part, '')).join(' ');
+  return AMDALNET_LIVESTOCK_TEXT_RE.test(text);
+}
+
+function amdalnetDatePart(value) {
+  const match = normalizeText(value, '').match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : '';
+}
+
+// Calendar date in Asia/Jakarta (UTC+7, no daylight saving), as YYYY-MM-DD.
+function jakartaDateString(now = new Date()) {
+  return new Date(now.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// start_date is a plain Jakarta calendar date ('YYYY-MM-DD 00:00:00'). created_at is a UTC
+// timestamp ('...T20:00:00.000000Z'), so it is converted to Jakarta before taking the date.
+function amdalnetStartDate(item) {
+  const start = amdalnetDatePart(item?.start_date);
+  if (start) return start;
+  const created = new Date(normalizeText(item?.created_at, ''));
+  return Number.isNaN(created.getTime()) ? '' : jakartaDateString(created);
+}
+
+function titleCaseWords(value) {
+  return normalizeText(value, '')
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+// Activity names come from the KBLI 2020 livestock codes. Codes confirmed against Permen LHK
+// 4/2021 Lampiran I: 01411 beef cattle, 01412 dairy cattle, 01450 pigs, 01461 broiler grow-out,
+// 01462 layers, 01468 layer breeding. 01463 is treated as breeding by analogy. Other codes use a
+// generic group name on purpose. Every name contains a word the domain classifier recognises
+// (livestock, poultry, pig, dairy).
+function inferIdAmdalnetActivity(kbli, title) {
+  const code = (normalizeText(kbli, '').match(/^\d{5}/) || [''])[0];
+  switch (code) {
+    case '01411': return 'Livestock farming - beef cattle';
+    case '01412': return 'Livestock farming - dairy cattle';
+    case '01450': return 'Pig farming (livestock)';
+    case '01461': return 'Poultry farming - broiler grow-out';
+    case '01462': return 'Poultry farming - layer hens (eggs)';
+    case '01463':
+    case '01468': return 'Poultry breeding farm';
+    default: break;
+  }
+  if (/^0141/.test(code)) return 'Livestock farming - cattle';
+  if (/^0144/.test(code)) return 'Livestock farming - sheep and goats';
+  if (/^0146/.test(code)) return 'Poultry farming';
+  if (/^0145/.test(code)) return 'Pig farming (livestock)';
+  if (/^014/.test(code)) return 'Livestock farming';
+  const text = normalizeText(title, '').toLowerCase();
+  if (/\b(ayam|unggas)\b/.test(text)) return 'Poultry farming';
+  if (/\bbabi\b/.test(text)) return 'Pig farming (livestock)';
+  if (/\bsapi\b/.test(text)) return 'Livestock farming - cattle';
+  return 'Livestock farming';
+}
+
+function formatAmdalnetScale(scale, unit) {
+  const number = normalizeText(scale, '').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  return [number, normalizeText(unit, '')].filter(Boolean).join(' ');
+}
+
+// context (all optional): { now: Date, provinces: Map<id, name>, districts: Map<id, name> }
+function transformIdAmdalnetAnnouncement(record, source, context = {}) {
+  // The scheduler maps already mapped records a second time. Rebuild the permit from the
+  // mapped keys only, so nothing else on the object can ride through.
+  if (record && record.country === 'Indonesia' && record.external_id && !record.project) {
+    return {
+      external_id: record.external_id,
+      project_title: record.project_title,
+      location: record.location,
+      country: 'Indonesia',
+      activity: record.activity,
+      status: record.status,
+      category: record.category,
+      notes: record.notes,
+      capacity: record.capacity ?? null,
+      source_url: record.source_url,
+      published_at: record.published_at ?? null,
+      consultation_deadline: record.consultation_deadline ?? null,
+    };
+  }
+
+  const item = sanitizeAmdalnetAnnouncement(record);
+  const project = item.project;
+  const id = normalizeText(item.id, '');
+  const title = normalizeText(project.project_title, 'Unnamed livestock project').replace(/\s+/g, ' ');
+  const kbli = normalizeText(project.kbli, '');
+  const docType = normalizeText(item.project_result, normalizeText(project.required_doc, 'UKL-UPL'));
+
+  const provinceId = normalizeText(project.auth_province, '');
+  const districtId = normalizeText(project.auth_district, '');
+  const provinceName = (context.provinces && context.provinces.get(provinceId)) || '';
+  const districtName = (context.districts && context.districts.get(districtId)) || '';
+  const locationParts = [
+    districtName ? titleCaseWords(districtName) : districtId ? `Amdalnet district ${districtId}` : '',
+    provinceName ? titleCaseWords(provinceName) : provinceId ? `Amdalnet province ${provinceId}` : '',
+  ].filter(Boolean);
+  const location = locationParts.join(', ') || 'Indonesia';
+
+  const start = amdalnetStartDate(item);
+  const end = amdalnetDatePart(item.end_date);
+  const today = jakartaDateString(context.now instanceof Date ? context.now : new Date());
+  // start_date to end_date is the period Amdalnet shows the announcement (14 days in the data seen).
+  // It is not asserted here to be a statutory comment period: PP 22/2021 gives 10 working days for
+  // AMDAL, and the UKL-UPL rule was not verified. After end_date the status is 'Closed', a value
+  // normalizeStatus passes through and isPendingPermitStatus does not treat as pending.
+  const status = !end || end >= today ? 'Pending' : 'Closed';
+
+  const capacity = formatAmdalnetScale(project.scale, project.scale_unit);
+  const sourceUrl = `${AMDALNET_BASE_URL}/api/announcements/${id}`;
+  const riskLevel = normalizeText(project.risk_level, '');
+  const protectedArea = normalizeText(project.kawasan_lindung, '');
+
+  const lines = [
+    `Amdalnet public announcement of a ${docType} environmental document for a livestock business.`,
+    `Document type: ${docType}`,
+    kbli && `KBLI: ${kbli}`,
+    capacity && `Capacity: ${capacity}`,
+    normalizeText(project.registration_no, '') && `Registration no: ${normalizeText(project.registration_no, '')}`,
+    normalizeText(project.authority, '') && `Approval authority level: ${normalizeText(project.authority, '')}`,
+    riskLevel && riskLevel !== '-' && `Risk level: ${riskLevel}`,
+    start && end && `Amdalnet announcement window: ${start} to ${end}`,
+    protectedArea && `Protected area (kawasan lindung): ${protectedArea}`,
+    // Labelled metadata last: the frontend note parser reads these labels to the end of the text.
+    'Source Key: id_amdalnet_announcements',
+    `Source Name: ${AMDALNET_SOURCE_NAME}`,
+    `Source URL: ${sourceUrl}`,
+    `External ID: ${id}`,
+    start && `Published at: ${start}`,
+    end && `Consultation deadline: ${end}`,
+  ].filter(Boolean);
+
+  return {
+    external_id: id,
+    project_title: title,
+    location,
+    country: 'Indonesia',
+    activity: inferIdAmdalnetActivity(kbli, title),
+    status,
+    category: 'Red',
+    notes: lines.join('\n'),
+    capacity: capacity || null,
+    source_url: sourceUrl,
+    published_at: start || null,
+    consultation_deadline: end || null,
+  };
+}
+
 function getSourceTransformer(sourceKeyOrName) {
   const key = normalizeText(sourceKeyOrName, '');
   const transformers = {
@@ -292,6 +513,7 @@ function getSourceTransformer(sourceKeyOrName) {
     au_epbc_referrals: transformAuEpbcRecord,
     ie_epa_leap: transformIeEpaLeapRecord,
     ie_national_planning: transformIeNationalPlanningRecord,
+    id_amdalnet_announcements: transformIdAmdalnetAnnouncement,
     us_arkansas_deq_pds: transformArkansasDeqRecord,
   };
   return transformers[key] || null;
@@ -305,4 +527,10 @@ module.exports = {
   transformIeEpaLeapRecord,
   transformIeNationalPlanningRecord,
   transformArkansasDeqRecord,
+  transformIdAmdalnetAnnouncement,
+  sanitizeAmdalnetAnnouncement,
+  isAmdalnetLivestockAnnouncement,
+  amdalnetDatePart,
+  amdalnetStartDate,
+  jakartaDateString,
 };

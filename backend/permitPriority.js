@@ -23,7 +23,7 @@ function scorePermitForObjection(permit) {
   } else if (status === 'approved') {
     score -= 30;
     reasons.push('permit already approved');
-  } else if (status === 'rejected' || status === 'withdrawn') {
+  } else if (status === 'rejected' || status === 'withdrawn' || status === 'lapsed') {
     score -= 80;
     reasons.push('permit is not actively objection-relevant');
   }

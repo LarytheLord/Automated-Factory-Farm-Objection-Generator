@@ -1,6 +1,13 @@
 const fs = require('fs');
 const path = require('path');
-const { getSourceTransformer } = require('./permitSourceTransforms');
+const {
+  getSourceTransformer,
+  transformIdAmdalnetAnnouncement,
+  sanitizeAmdalnetAnnouncement,
+  isAmdalnetLivestockAnnouncement,
+  amdalnetStartDate,
+  jakartaDateString,
+} = require('./permitSourceTransforms');
 
 function normalizeText(value, fallback = '') {
   if (value === null || value === undefined) return fallback;
@@ -75,6 +82,19 @@ function buildPermitKey(sourceKey, rawPermit) {
   return `${sourceKey}:${title}:${location}:${country}`;
 }
 
+const PERMIT_DATE_FIELDS = ['published_at', 'consultation_deadline', 'decision_due_date'];
+
+// Source-provided dates (YYYY-MM-DD). Kept separate from created_at/updated_at,
+// which only record when this system saw the permit.
+function pickPermitDates(rawPermit) {
+  const dates = {};
+  for (const field of PERMIT_DATE_FIELDS) {
+    const value = normalizeText(rawPermit?.[field], '');
+    if (value) dates[field] = value;
+  }
+  return dates;
+}
+
 function normalizePermit(rawPermit, source, nowIso) {
   const sourceKey = normalizeText(source?.key, 'unknown_source');
   const ingestKey = buildPermitKey(sourceKey, rawPermit);
@@ -93,6 +113,7 @@ function normalizePermit(rawPermit, source, nowIso) {
     notes: normalizeText(rawPermit.notes, ''),
     source_url: normalizeText(rawPermit.source_url, normalizeText(source?.url, '')),
     source_name: normalizeText(source?.name, sourceKey),
+    ...pickPermitDates(rawPermit),
     first_seen_at: nowIso,
     last_seen_at: nowIso,
     created_at: nowIso,
@@ -390,7 +411,141 @@ async function readCsvUrlPermits(source, fetchImpl) {
   return records;
 }
 
-async function readSourcePermits(source, baseDir, fetchImpl) {
+// ─── Indonesia Amdalnet announcements (paginated JSON, public, read-only) ───
+
+const AMDALNET_DEFAULT_URL = 'https://amdalnet.kemenlh.go.id/api/announcements';
+
+function sleep(ms) {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+async function fetchJsonWithStatus(url, fetchImpl, timeoutMs) {
+  const fetcher = getFetcher(fetchImpl);
+  const timeout = withTimeout(timeoutMs);
+  try {
+    const response = await fetcher(url, { signal: timeout.signal, headers: { Accept: 'application/json' } });
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status} ${response.statusText}`);
+      error.status = response.status;
+      throw error;
+    }
+    return await response.json();
+  } finally {
+    timeout.clear();
+  }
+}
+
+// Sequential, polite client: at least delayMs between requests, retries on network errors,
+// timeouts and HTTP 5xx or 429. Other 4xx answers are final.
+function createAmdalnetClient({ fetchImpl, timeoutMs, delayMs, retries }) {
+  let requested = false;
+  return async function getJson(url) {
+    let lastError;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      if (requested) await sleep(delayMs * (attempt + 1));
+      requested = true;
+      try {
+        return await fetchJsonWithStatus(url, fetchImpl, timeoutMs);
+      } catch (error) {
+        lastError = error;
+        const status = Number(error?.status);
+        if (status >= 400 && status < 500 && status !== 429) break;
+      }
+    }
+    throw lastError;
+  };
+}
+
+async function readAmdalnetPermits(source, fetchImpl, options = {}) {
+  const baseUrl = normalizeText(source.url, AMDALNET_DEFAULT_URL).replace(/\?.*$/, '');
+  const origin = new URL(baseUrl).origin;
+  const now = options.now instanceof Date ? options.now : new Date();
+  const clock = typeof options.clock === 'function' ? options.clock : () => Date.now();
+  const positive = (value, fallback) => (Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback);
+  const maxPages = positive(source.max_pages, 40);
+  const maxAgeDays = positive(source.max_age_days, 35);
+  const maxRuntimeMs = positive(source.max_runtime_ms, 360000);
+  const delayMs = Number.isFinite(source.request_delay_ms) && source.request_delay_ms >= 0 ? source.request_delay_ms : 1000;
+  const retries = Number.isFinite(source.retries) && source.retries >= 0 ? Math.floor(source.retries) : 2;
+  const getJson = createAmdalnetClient({ fetchImpl, timeoutMs: source.timeout_ms || 60000, delayMs, retries });
+  const deadline = clock() + maxRuntimeMs;
+
+  const cutoff = new Date(`${jakartaDateString(now)}T00:00:00Z`);
+  cutoff.setUTCDate(cutoff.getUTCDate() - maxAgeDays);
+  const cutoffDate = cutoff.toISOString().slice(0, 10);
+
+  const farms = [];
+  let finished = false;
+  for (let page = 1; page <= maxPages; page += 1) {
+    if (clock() >= deadline) {
+      console.warn(`[${source.key}] stopped before page ${page}: max_runtime_ms ${maxRuntimeMs} reached; keeping ${farms.length} item(s) from earlier pages`);
+      finished = true;
+      break;
+    }
+    let payload;
+    let items;
+    try {
+      payload = await getJson(`${baseUrl}?page=${page}`);
+      if (!Array.isArray(payload?.data)) {
+        throw new Error(`Amdalnet page ${page} has no data array`);
+      }
+      items = payload.data.map(sanitizeAmdalnetAnnouncement);
+    } catch (error) {
+      if (page === 1) throw error;
+      console.warn(`[${source.key}] page ${page} failed (${error.message}); keeping ${farms.length} item(s) from pages 1-${page - 1}`);
+      finished = true;
+      break;
+    }
+    if (items.length === 0) {
+      finished = true;
+      break;
+    }
+
+    // Newest first: once the newest item on a page is too old, everything after it is too.
+    const newest = items.map(amdalnetStartDate).filter(Boolean).sort().pop();
+    if (newest && newest < cutoffDate) {
+      finished = true;
+      break;
+    }
+
+    farms.push(...items.filter(isAmdalnetLivestockAnnouncement));
+
+    const lastPage = Number(payload?.last_page);
+    if (Number.isFinite(lastPage) && page >= lastPage) {
+      finished = true;
+      break;
+    }
+  }
+  if (!finished) {
+    console.warn(`[${source.key}] max_pages ${maxPages} reached before the ${maxAgeDays} day age cutoff; older announcements were not read`);
+  }
+
+  // Resolve names once per run. A failed lookup leaves the id in the location text.
+  const context = { now, provinces: new Map(), districts: new Map() };
+  if (farms.length > 0) {
+    try {
+      const provinces = await getJson(`${origin}/api/provinces`);
+      for (const row of Array.isArray(provinces?.data) ? provinces.data : []) {
+        if (row?.id !== undefined && row?.name) context.provinces.set(String(row.id), String(row.name));
+      }
+    } catch (_error) {
+      // keep ids
+    }
+    const districtIds = [...new Set(farms.map((item) => normalizeText(item.project?.auth_district, '')).filter(Boolean))];
+    for (const districtId of districtIds) {
+      try {
+        const district = await getJson(`${origin}/api/districts/${encodeURIComponent(districtId)}`);
+        if (district?.name) context.districts.set(districtId, String(district.name));
+      } catch (_error) {
+        // keep id
+      }
+    }
+  }
+
+  return farms.map((item) => transformIdAmdalnetAnnouncement(item, source, context));
+}
+
+async function readSourcePermits(source, baseDir, fetchImpl, options = {}) {
   const type = normalizeText(source.type, 'local_file');
 
   if (type === 'local_file') {
@@ -404,6 +559,9 @@ async function readSourcePermits(source, baseDir, fetchImpl) {
   }
   if (type === 'csv_url') {
     return readCsvUrlPermits(source, fetchImpl);
+  }
+  if (type === 'amdalnet_announcements') {
+    return readAmdalnetPermits(source, fetchImpl, options);
   }
 
   throw new Error(`Unsupported source type: ${type}`);
@@ -429,7 +587,7 @@ async function previewPermitSource({
   }
 
   const nowIso = now.toISOString();
-  const rawPermits = await readSourcePermits(source, baseDir, fetchImpl);
+  const rawPermits = await readSourcePermits(source, baseDir, fetchImpl, { now });
   const normalized = [];
   const errorMessages = [];
 
@@ -473,7 +631,7 @@ async function syncPermitSource({ source, ingestedPermits, statusHistory, now, b
   const existingByKey = new Map(ingestedPermits.map((permit) => [permit.ingest_key || permit.id, permit]));
   const seenKeys = new Set();
 
-  const rawPermits = await readSourcePermits(source, baseDir, fetchImpl);
+  const rawPermits = await readSourcePermits(source, baseDir, fetchImpl, { now });
   stats.fetched = rawPermits.length;
 
   for (const rawPermit of rawPermits) {
@@ -516,6 +674,9 @@ async function syncPermitSource({ source, ingestedPermits, statusHistory, now, b
       existing.source_url = normalized.source_url;
       existing.source_name = normalized.source_name;
       existing.external_id = normalized.external_id;
+      for (const field of PERMIT_DATE_FIELDS) {
+        if (normalized[field]) existing[field] = normalized[field];
+      }
       existing.last_seen_at = nowIso;
       existing.updated_at = nowIso;
 
@@ -551,10 +712,19 @@ async function syncPermitSources({
   now = new Date(),
   baseDir = __dirname,
   fetchImpl,
+  skipBackgroundOnly = false,
 }) {
+  // Sources marked background_only take minutes to read. Request handlers pass
+  // skipBackgroundOnly so they only run such a source when it is asked for by key.
+  const skippedBackgroundOnly = [];
   const selected = (Array.isArray(sources) ? sources : []).filter((source) => {
     if (sourceKey) return source.key === sourceKey;
-    return source.enabled !== false;
+    if (source.enabled === false) return false;
+    if (skipBackgroundOnly && source.background_only === true) {
+      skippedBackgroundOnly.push(source.key);
+      return false;
+    }
+    return true;
   });
 
   if (selected.length === 0) {
@@ -567,6 +737,7 @@ async function syncPermitSources({
     started_at: now.toISOString(),
     completed_at: null,
     source_keys: selected.map((source) => source.key),
+    skipped_background_only: skippedBackgroundOnly,
     inserted: 0,
     updated: 0,
     status_changed: 0,

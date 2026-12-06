@@ -1,1 +1,3 @@
-export { default, dynamic } from "../admin/access/page";
+export { default } from "../admin/access/page";
+
+export const dynamic = "force-dynamic";

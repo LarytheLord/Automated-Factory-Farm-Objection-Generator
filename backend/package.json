@@ -5,6 +5,7 @@
   "scripts": {
     "start": "node start-with-optional-sync.js",
     "dev": "node --max-old-space-size=512 server.js",
+    "test": "node --test tests/",
     "migrate:access-approvals": "node scripts/migrations/migrate-access-approvals.js",
     "migrate:feedback-submissions": "node scripts/migrations/migrate-feedback-submissions.js",
     "migrate:json-accounts": "node scripts/migrations/migrate-json-accounts-to-supabase.js",
@@ -19,7 +20,8 @@
     "sync:uk-pending-permits": "node scripts/sync-uk-pending-permits-to-supabase.js",
     "sync:global-pending-permits": "node scripts/sync-global-pending-permits-to-supabase.js",
     "sync:india-farm-pending-permits": "node scripts/sync-india-farm-pending-permits-to-supabase.js",
-    "sync:india-ocmms-farm-pending": "node scripts/sync-india-ocmms-farm-pending-to-supabase.js"
+    "sync:india-ocmms-farm-pending": "node scripts/sync-india-ocmms-farm-pending-to-supabase.js",
+    "test": "node --test tests/"
   },
   "keywords": [],
   "author": "",

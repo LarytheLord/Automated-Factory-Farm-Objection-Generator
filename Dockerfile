@@ -1,5 +1,5 @@
-# Use Node.js 18 LTS image
-FROM node:18-alpine
+# Use Node.js 22 LTS image
+FROM node:22-alpine
 
 # Install dependencies
 RUN apk add --no-cache libc6-compat
