@@ -12,10 +12,18 @@ const port = process.env.PORT || 3000;
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-const { app: backendApp } = require('./backend/server');
+const { app: backendApp, jsonErrorHandler } = require('./backend/server');
 
 // Backend app owns /api/* paths.
 app.use(backendApp);
+
+// The parsers above run before the backend app, so malformed or oversized
+// bodies fail here and never reach the backend's own error handler. Answer
+// /api paths with the same JSON errors; other paths keep Express's default.
+app.use((err, req, res, next) => {
+  if (req.path.startsWith('/api/')) return jsonErrorHandler(err, req, res, next);
+  return next(err);
+});
 
 let nextApp;
 let nextHandler;
