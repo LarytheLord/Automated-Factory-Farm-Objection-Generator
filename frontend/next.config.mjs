@@ -1,3 +1,6 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 function normalizeApiProxyTarget(value) {
   const raw = String(value || "").trim();
   if (!raw) return "";
@@ -24,8 +27,7 @@ const apiProxyTarget = normalizeApiProxyTarget(
 );
 
 const nextConfig = {
-  typescript: { ignoreBuildErrors: true },
-  eslint: { ignoreDuringBuilds: true },
+  turbopack: { root: path.dirname(fileURLToPath(import.meta.url)) },
   experimental: {
     serverActions: {
       bodySizeLimit: '2mb',
