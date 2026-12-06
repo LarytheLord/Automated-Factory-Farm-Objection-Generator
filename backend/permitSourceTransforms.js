@@ -125,8 +125,13 @@ const AU_NOT_PENDING_RE = /\b(completed|post-approval|lapsed|withdrawn|refused|a
 function inferAuStatus(record) {
   const status = normalizeText(pick(record, ['STATUS_DESCRIPTION', 'STAGE_NAME']), '');
   if (!status) return 'Pending';
-  if (AU_NOT_PENDING_RE.test(status)) return 'Approved';
-  return 'Pending';
+  if (!AU_NOT_PENDING_RE.test(status)) return 'Pending';
+  // Keep each terminal state distinct so the UI and objection priority do not
+  // treat a refused or withdrawn referral as an approval.
+  if (/\brefused\b/i.test(status)) return 'Rejected';
+  if (/\bwithdrawn\b/i.test(status)) return 'Withdrawn';
+  if (/\blapsed\b/i.test(status)) return 'Lapsed';
+  return 'Approved';
 }
 
 function transformAuEpbcRecord(record) {
@@ -224,6 +229,22 @@ function cleanIeLocation(addr, authority) {
   return parts.join(' — ');
 }
 
+const DUBLIN_DATE_FORMAT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Dublin',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+// ArcGIS dates are epoch milliseconds for local midnight. Format the Dublin
+// calendar day so summer time (UTC+1) does not shift the date back by one.
+function epochMsToDublinDate(raw) {
+  if (raw === null || raw === undefined || raw === '' || !Number.isFinite(Number(raw))) return null;
+  const date = new Date(Number(raw));
+  if (Number.isNaN(date.getTime())) return null;
+  return DUBLIN_DATE_FORMAT.format(date);
+}
+
 function transformIeNationalPlanningRecord(record) {
   const appNum = normalizeText(pick(record, ['ApplicationNumber']), '');
   const authority = normalizeText(pick(record, ['PlanningAuthority']), 'Ireland');
@@ -231,15 +252,8 @@ function transformIeNationalPlanningRecord(record) {
   const addr = normalizeText(pick(record, ['DevelopmentAddress']), authority);
   const detailLink = normalizeText(pick(record, ['LinkAppDetails']), '');
 
-  const rawDate = pick(record, ['ReceivedDate']);
-  const publishedAt = rawDate && Number.isFinite(Number(rawDate))
-    ? new Date(Number(rawDate)).toISOString().slice(0, 10)
-    : null;
-
-  const rawDue = pick(record, ['DecisionDueDate']);
-  const deadline = rawDue && Number.isFinite(Number(rawDue))
-    ? new Date(Number(rawDue)).toISOString().slice(0, 10)
-    : null;
+  const publishedAt = epochMsToDublinDate(pick(record, ['ReceivedDate']));
+  const deadline = epochMsToDublinDate(pick(record, ['DecisionDueDate']));
 
   return {
     external_id: appNum,
@@ -252,7 +266,9 @@ function transformIeNationalPlanningRecord(record) {
     notes: `${authority} planning application ${appNum}. ${desc.slice(0, 400)}`,
     source_url: detailLink || 'https://www.planning.gov.ie/',
     published_at: publishedAt,
-    consultation_deadline: deadline,
+    // DecisionDueDate is the council's decision deadline, not the end of the
+    // objection window, so it is not exposed as consultation_deadline.
+    decision_due_date: deadline,
   };
 }
 

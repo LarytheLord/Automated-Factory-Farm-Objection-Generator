@@ -20,7 +20,8 @@
     "sync:uk-pending-permits": "node scripts/sync-uk-pending-permits-to-supabase.js",
     "sync:global-pending-permits": "node scripts/sync-global-pending-permits-to-supabase.js",
     "sync:india-farm-pending-permits": "node scripts/sync-india-farm-pending-permits-to-supabase.js",
-    "sync:india-ocmms-farm-pending": "node scripts/sync-india-ocmms-farm-pending-to-supabase.js"
+    "sync:india-ocmms-farm-pending": "node scripts/sync-india-ocmms-farm-pending-to-supabase.js",
+    "test": "node --test tests/"
   },
   "keywords": [],
   "author": "",

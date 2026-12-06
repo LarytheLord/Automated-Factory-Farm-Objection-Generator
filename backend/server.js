@@ -3,6 +3,7 @@ require('dotenv').config({ path: path.join(__dirname, '.env') });
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
+const http = require('http');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const { readArrayFile, writeArrayFile, readJsonFile, writeJsonFile, nextId } = require('./dataStore');
@@ -141,6 +142,13 @@ app.use((req, res, next) => {
     return cors(corsOptions)(req, res, next);
 });
 app.use(express.json({ limit: '1mb' }));
+// Express 5 leaves req.body undefined when no parser matched (no body, or a
+// content type other than JSON). Default it once so handlers that destructure
+// req.body reach their own validation and return 400 instead of throwing.
+app.use((req, res, next) => {
+    if (req.body === undefined || req.body === null) req.body = {};
+    next();
+});
 
 if (strictSecurityHeaders) {
     app.use((req, res, next) => {
@@ -446,6 +454,7 @@ function buildPublicPermitPreview(permit) {
         created_at: permit?.created_at || null,
         updated_at: permit?.updated_at || null,
         consultation_deadline: permit?.consultation_deadline || null,
+        decision_due_date: permit?.decision_due_date || null,
         observed_at: observedAtIso,
     };
 }
@@ -3228,9 +3237,31 @@ app.use((err, req, res, next) => {
     return next(err);
 });
 
+// Final error handler: always JSON, never a stack trace or HTML page.
+// Honours the status carried by http-errors (body-parser sets err.status, e.g.
+// 415 for an unsupported charset or encoding, 400 for an aborted request).
+function jsonErrorHandler(err, req, res, next) {
+    if (res.headersSent) return next(err);
+    if (err && err.type === 'entity.parse.failed') {
+        return res.status(400).json({ error: 'Invalid JSON body' });
+    }
+    if (err && err.type === 'entity.too.large') {
+        return res.status(413).json({ error: 'Request body too large' });
+    }
+    const status = Number(err && (err.status ?? err.statusCode));
+    if (Number.isInteger(status) && status >= 400 && status < 500) {
+        console.warn('Rejected request:', req.method, req.path, status, err.type || err.message);
+        return res.status(status).json({ error: http.STATUS_CODES[status] || 'Bad request' });
+    }
+    console.error('Unhandled request error:', req.method, req.path, err);
+    return res.status(500).json({ error: 'Internal server error' });
+}
+app.use(jsonErrorHandler);
+
 // Export the app for use in root server
 module.exports = {
     app,
+    jsonErrorHandler,
     // exported for tests
     getCountryLegalFramework,
     generateTemplatedLetter,
