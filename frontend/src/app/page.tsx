@@ -1002,7 +1002,7 @@ export default function Home() {
                     }}
                   >
                     <div className="flex justify-between items-start mb-3">
-                      <span className={`px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wider ${permit.status === "Approved" ? "badge-approved" : permit.status === "Pending" ? "badge-pending" : permit.status === "Rejected" ? "badge-rejected" : "badge-under-review"}`}>
+                      <span className={`px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wider ${permit.status === "Approved" ? "badge-approved" : permit.status === "Pending" ? "badge-pending" : permit.status === "Rejected" ? "badge-rejected" : permit.status === "Withdrawn" || permit.status === "Lapsed" ? "badge-closed" : "badge-under-review"}`}>
                         {permit.status}
                       </span>
                       <span className="text-gray-600 text-xs flex items-center gap-1">
@@ -1041,7 +1041,7 @@ export default function Home() {
                 <div className="glass-card p-6">
                   <div className="flex items-start justify-between mb-5">
                     <h2 className="text-xl font-bold leading-snug pr-4">{selectedPermit.project_title}</h2>
-                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wider flex-shrink-0 ${selectedPermit.status === "Approved" ? "badge-approved" : selectedPermit.status === "Pending" ? "badge-pending" : selectedPermit.status === "Rejected" ? "badge-rejected" : "badge-under-review"}`}>
+                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-semibold uppercase tracking-wider flex-shrink-0 ${selectedPermit.status === "Approved" ? "badge-approved" : selectedPermit.status === "Pending" ? "badge-pending" : selectedPermit.status === "Rejected" ? "badge-rejected" : selectedPermit.status === "Withdrawn" || selectedPermit.status === "Lapsed" ? "badge-closed" : "badge-under-review"}`}>
                       {selectedPermit.status}
                     </span>
                   </div>
@@ -1058,6 +1058,12 @@ export default function Home() {
                       <DetailRow
                         label="Deadline"
                         value={parseDateForDisplay(selectedPermitNotes.consultationDeadline)}
+                      />
+                    )}
+                    {selectedPermit.decision_due_date && (
+                      <DetailRow
+                        label="Decision due"
+                        value={parseDateForDisplay(String(selectedPermit.decision_due_date))}
                       />
                     )}
                     {selectedPermitNotes.publishedAt && (
