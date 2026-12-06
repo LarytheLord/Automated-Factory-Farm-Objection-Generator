@@ -23,7 +23,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "AGPL-3.0-only",
   "description": "Open Permit Backend — Express API with AI letter generation",
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
