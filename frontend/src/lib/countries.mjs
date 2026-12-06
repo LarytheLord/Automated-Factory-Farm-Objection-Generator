@@ -14,4 +14,5 @@ export const PERMIT_COUNTRIES = /** @type {const} */ ([
   "Ireland",
   "Australia",
   "Canada",
+  "Indonesia",
 ]);
